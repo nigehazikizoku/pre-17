@@ -1,0 +1,20 @@
+.excl-pull {
+  display: inline-block;
+  cursor: grab;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
+  will-change: transform;
+  border-radius: 0.2em;
+}
+.excl-pull:hover {
+  outline: 2px dashed rgba(255, 80, 80, 0.55);
+  outline-offset: 1px;
+}
+.excl-pull:active {
+  cursor: grabbing;
+}
+.excl-pull.excl-pulled {
+  color: #e60012 !important;
+  text-shadow: 0 2px 10px rgba(230, 0, 18, 0.35);
+}
