@@ -1,1 +1,0 @@
-{"content_scripts":[{"css":["content.css"],"js":["content.js"],"matches":["<all_urls>"],"run_at":"document_idle"}],"description":"ページ内の「！」「!」を掴んで引っ張れるようにする最小プロトタイプ。少し引っ張って離すとぷるるんと戻り、強く引くと引き抜けます。","manifest_version":3,"name":"！引き抜きプロトタイプ","version":"0.1.0"}
