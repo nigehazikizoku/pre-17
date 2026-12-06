@@ -1,1 +1,232 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>花びら日めくりカレンダー</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Zen+Maru+Gothic:wght@400;500;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- 柔らかい朝の背景光 -->
+    <div class="ambient-bg" aria-hidden="true">
+      <div class="glow glow-1"></div>
+      <div class="glow glow-2"></div>
+      <div class="glow glow-3"></div>
+    </div>
 
+    <!-- 朝の通知インアプリバナー -->
+    <div id="morning-banner" class="morning-banner hidden" role="status" aria-live="polite">
+      <div class="morning-banner-icon" aria-hidden="true">🌸</div>
+      <div class="morning-banner-body">
+        <div class="morning-banner-title">朝の通知</div>
+        <div id="morning-banner-text" class="morning-banner-text"></div>
+      </div>
+      <button id="morning-banner-close" class="morning-banner-close" type="button" aria-label="通知を閉じる">×</button>
+    </div>
+
+    <!-- 開発者モードのトースト -->
+    <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+    <!-- 上部ヘッダー（予定名・残り日数・設定ボタン） -->
+    <header class="top-bar">
+      <div id="event-pill" class="event-pill hidden">
+        <span class="event-pill-dot" aria-hidden="true"></span>
+        <span id="event-pill-name" class="event-pill-name"></span>
+        <span id="event-pill-count" class="event-pill-count"></span>
+      </div>
+      <button id="open-setup-btn" class="icon-btn" type="button" aria-label="予定を設定・編集" title="予定を設定・編集">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 20h9" />
+          <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4Z" />
+        </svg>
+      </button>
+    </header>
+
+    <!-- メインステージ（一画面の花びらキャンバス） -->
+    <main id="stage" class="stage" aria-label="花びら日めくりカレンダー">
+      <!-- 花のカメラコンテナ（寄り・引き・回転を滑らかに遷移） -->
+      <div id="flower-camera" class="flower-camera">
+        <svg id="flower-svg" class="flower-svg" viewBox="-260 -260 520 520" xmlns="http://www.w3.org/2000/svg">
+          <defs>
+            <!-- 外周（2周目）の花びらグラデーション -->
+            <linearGradient id="petalOuterGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+              <stop offset="0%" stop-color="#FFD8E4" />
+              <stop offset="55%" stop-color="#F7B3C7" />
+              <stop offset="100%" stop-color="#EC91AD" />
+            </linearGradient>
+
+            <!-- 内周（1周目）の花びらグラデーション -->
+            <linearGradient id="petalInnerGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+              <stop offset="0%" stop-color="#FFE6EE" />
+              <stop offset="52%" stop-color="#FFC2D4" />
+              <stop offset="100%" stop-color="#F59AB5" />
+            </linearGradient>
+
+            <!-- 現在フォーカス中（今日）の花びらグラデーション -->
+            <linearGradient id="petalActiveGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+              <stop offset="0%" stop-color="#FFF0F5" />
+              <stop offset="48%" stop-color="#FFC8D9" />
+              <stop offset="100%" stop-color="#F69BB7" />
+            </linearGradient>
+
+            <!-- 当日（ビックリマーク）用の明るいグラデーション -->
+            <linearGradient id="petalEventGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+              <stop offset="0%" stop-color="#FFF4F8" />
+              <stop offset="45%" stop-color="#FFB9CF" />
+              <stop offset="100%" stop-color="#F386A8" />
+            </linearGradient>
+
+            <!-- 花芯グラデーション -->
+            <radialGradient id="centerGrad" cx="42%" cy="38%" r="65%">
+              <stop offset="0%" stop-color="#FFF2B8" />
+              <stop offset="55%" stop-color="#FAD47D" />
+              <stop offset="100%" stop-color="#EDAE53" />
+            </radialGradient>
+
+            <!-- 花のドロップシャドウ -->
+            <filter id="softShadow" x="-25%" y="-25%" width="150%" height="150%">
+              <feDropShadow dx="0" dy="3" stdDeviation="4" flood-color="#A85C75" flood-opacity="0.16" />
+            </filter>
+            <filter id="activeShadow" x="-30%" y="-30%" width="160%" height="160%">
+              <feDropShadow dx="0" dy="5" stdDeviation="6" flood-color="#B85D7A" flood-opacity="0.22" />
+            </filter>
+            <filter id="centerShadow" x="-30%" y="-30%" width="160%" height="160%">
+              <feDropShadow dx="0" dy="4" stdDeviation="5" flood-color="#A16A2E" flood-opacity="0.2" />
+            </filter>
+          </defs>
+
+          <!-- 柔らかい花背面のオーラ -->
+          <circle id="flower-aura" cx="0" cy="0" r="140" fill="#FFE6EE" opacity="0.28" />
+
+          <!-- ちぎられた後のちいさな名残（がくの丸み） -->
+          <g id="plucked-marks-layer"></g>
+
+          <!-- 外周リングの花びら（2周構成の奥側） -->
+          <g id="outer-petals-layer"></g>
+
+          <!-- 内周リングの花びら（手前側） -->
+          <g id="inner-petals-layer"></g>
+
+          <!-- 現在アクティブな花びら（最前面・ドラッグ可能） -->
+          <g id="active-petal-layer"></g>
+
+          <!-- 花の中心（花芯：連続5回タップで開発者モード） -->
+          <g id="flower-center-group" class="flower-center-group" role="button" tabindex="0" aria-label="花の中心">
+            <circle class="center-outer-ring" cx="0" cy="0" r="40" fill="#FBE3A4" opacity="0.7" />
+            <circle id="flower-center-core" cx="0" cy="0" r="35" fill="url(#centerGrad)" filter="url(#centerShadow)" />
+            <!-- 優しい花粉ドット -->
+            <g class="center-dots" fill="#E19742" opacity="0.45">
+              <circle cx="-12" cy="-10" r="2.2" />
+              <circle cx="8" cy="-14" r="2" />
+              <circle cx="15" cy="4" r="2.4" />
+              <circle cx="-6" cy="14" r="2.1" />
+              <circle cx="-16" cy="5" r="1.8" />
+              <circle cx="3" cy="2" r="2.2" />
+              <circle cx="-2" cy="-19" r="1.7" />
+              <circle cx="11" cy="14" r="1.8" />
+            </g>
+            <!-- 当日以外で28日超の場合の余剰表示 -->
+            <text id="overflow-badge-text" x="0" y="5" text-anchor="middle" class="overflow-badge-text"></text>
+          </g>
+        </svg>
+      </div>
+
+      <!-- ハラハラ落ちるアニメーション用レイヤー（SVG外・画面座標で物理演算） -->
+      <div id="falling-layer" class="falling-layer" aria-hidden="true"></div>
+
+      <!-- 操作ガイド・状態メッセージ -->
+      <div id="stage-hint" class="stage-hint"></div>
+
+      <!-- 当日（「今日は〇〇」）のメッセージ表示 -->
+      <div id="event-day-banner" class="event-day-banner hidden">
+        <div class="event-day-sparkle" aria-hidden="true">✨ 今日はイベント当日 ✨</div>
+        <div id="event-day-message" class="event-day-message"></div>
+        <div id="event-day-date" class="event-day-date"></div>
+      </div>
+
+      <!-- 右下の切り替えボタン（全体花 ⇔ 花びら1枚拡大） -->
+      <button id="view-toggle-btn" class="view-toggle-btn" type="button" aria-label="表示を切り替え" title="全体表示と拡大表示を切り替え">
+        <!-- 拡大中（寄り）のときは「引き（花全体）」アイコンを表示 -->
+        <svg id="icon-zoom-out" class="toggle-icon" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <polyline points="15 3 21 3 21 9" />
+          <polyline points="9 21 3 21 3 15" />
+          <line x1="21" y1="3" x2="14" y2="10" />
+          <line x1="3" y1="21" x2="10" y2="14" />
+        </svg>
+        <!-- 全体（引き）のときは「寄り（拡大）」アイコンを表示 -->
+        <svg id="icon-zoom-in" class="toggle-icon hidden" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <polyline points="4 14 10 14 10 20" />
+          <polyline points="20 10 14 10 14 4" />
+          <line x1="14" y1="10" x2="21" y2="3" />
+          <line x1="3" y1="21" x2="10" y2="14" />
+        </svg>
+      </button>
+
+      <!-- 開発者モード操作パネル（花の中心を5回連続タップで表示） -->
+      <aside id="dev-panel" class="dev-panel hidden" aria-label="開発者モード">
+        <div class="dev-panel-header">
+          <span class="dev-badge">DEV MODE</span>
+          <button id="dev-close-btn" class="dev-close-btn" type="button" title="開発者モードを閉じる">×</button>
+        </div>
+        <div class="dev-controls">
+          <label class="dev-toggle">
+            <input id="dev-free-tear" type="checkbox" checked />
+            <span>いつでもちぎれる</span>
+          </label>
+          <div class="dev-btn-row">
+            <button id="dev-prev-day" class="dev-btn" type="button">-1日</button>
+            <button id="dev-next-day" class="dev-btn" type="button">+1日</button>
+            <button id="dev-reset-tears" class="dev-btn" type="button">最初へ</button>
+          </div>
+          <button id="dev-test-notif" class="dev-btn dev-btn-accent" type="button">🌸 朝の通知テスト</button>
+        </div>
+      </aside>
+    </main>
+
+    <!-- 初期設定・予定編集オーバーレイ（一画面内モーダル） -->
+    <div id="setup-overlay" class="setup-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="setup-title">
+      <div class="setup-card">
+        <div class="setup-flower-mark" aria-hidden="true">🌸</div>
+        <h1 id="setup-title" class="setup-title">予定と期限を決めよう</h1>
+        <p class="setup-subtitle">予定の日まで、花びらを1日1枚ずつちぎってカウントダウンします。</p>
+
+        <form id="setup-form" class="setup-form">
+          <label class="field">
+            <span class="field-label">予定の名前</span>
+            <input
+              id="input-event-name"
+              class="field-input"
+              type="text"
+              maxlength="30"
+              placeholder="例：卒業制作発表、旅行、誕生日"
+              required
+            />
+          </label>
+
+          <label class="field">
+            <span class="field-label">締め切り・予定日</span>
+            <input id="input-deadline" class="field-input" type="date" required />
+            <span id="preview-days-hint" class="field-hint"></span>
+          </label>
+
+          <label class="checkbox-field">
+            <input id="input-morning-notif" type="checkbox" checked />
+            <span>朝の通知（8:00）を受け取る</span>
+          </label>
+
+          <div class="setup-actions">
+            <button id="setup-cancel-btn" class="btn btn-secondary hidden" type="button">キャンセル</button>
+            <button class="btn btn-primary" type="submit">花を咲かせる</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <script src="app.js" defer></script>
+</body>
+</html>
