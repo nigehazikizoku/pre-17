@@ -3,7 +3,7 @@
  *
  * 【責務】
  * - 3人並行開発の単一ソースとなるドメイン型・結果型・エラーコードを定義する
- * - `backend/client` と `backend/server` の双方がこのファイルを参照する
+ * - `frontend` / `backend/client` と `backend/server` の双方がこのファイルを参照する
  *
  * 【ルール】
  * - 処理の失敗は例外（throw）ではなく `Result<T>`（`{ ok: false, error: ErrorCode }`）で表現する。
@@ -38,8 +38,8 @@ export interface ReceivedRecord {
   links: SafeLink[];
 }
 
-/** 端末の役割 */
-export type Role = 'sender' | 'receiver';
+/** 端末の役割（exchange: 1回の接触で相互交換 / sender: 片方向送信 / receiver: 片方向受信） */
+export type Role = 'exchange' | 'sender' | 'receiver';
 
 /** 加速度センサーによる接触（振動）検知イベント */
 export interface TapEvent {

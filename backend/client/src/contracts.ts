@@ -93,6 +93,7 @@ export interface UiModule {
   bindHandlers(handlers: UiHandlers): void;
   showHome(): void;
   showRoleSelect(): void;
+  showReadyToExchange(): void;
   showReadyToSend(): void;
   showWaitingReceive(): void;
   showEditor(items: ContactItem[], templates: Template[]): void;

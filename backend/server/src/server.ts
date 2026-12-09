@@ -63,10 +63,13 @@ export interface StandbyRecord {
 /** マッチング成立後に転送完了まで一時保持するセッション（完了時・TTL 超過時に即座破棄） */
 export interface ActiveSession {
   sessionId: string;
-  senderConnectionId: string;
-  receiverConnectionId: string;
-  senderStandbyId: string;
-  receiverStandbyId: string;
+  mode: 'oneway' | 'exchange';
+  /** 参加中の 2 端末の connectionId（片方向時は [sender, receiver]） */
+  participants: [string, string];
+  /** 片方向モード時の送信側 connectionId（相互交換モードでは undefined） */
+  senderConnectionId?: string;
+  /** 中継完了済みの送信元 connectionId（相互交換では 2 件揃った瞬間にセッション破棄） */
+  relayedFrom: Set<string>;
   expiresAtMs: number;
 }
 
@@ -330,7 +333,7 @@ export function createRelayServer(config: RelayServerConfig): RelayServer {
     role: Role,
     networkKey?: string,
   ): Result<StandbyRecord> {
-    if (role !== 'sender' && role !== 'receiver') {
+    if (role !== 'exchange' && role !== 'sender' && role !== 'receiver') {
       return { ok: false, error: 'SEND_FAILED' };
     }
 
@@ -368,7 +371,12 @@ export function createRelayServer(config: RelayServerConfig): RelayServer {
     self.tap = event;
     self.tapReceivedAtMs = nowMs;
 
-    const targetRole: Role = self.role === 'sender' ? 'receiver' : 'sender';
+    const targetRole: Role =
+      self.role === 'exchange'
+        ? 'exchange'
+        : self.role === 'sender'
+          ? 'receiver'
+          : 'sender';
     let bestCandidate: {
       record: StandbyRecord;
       timeDiffMs: number;
@@ -409,16 +417,52 @@ export function createRelayServer(config: RelayServerConfig): RelayServer {
       return { ok: true, data: null };
     }
 
+    const sessionId = nextId('session');
+
+    if (self.role === 'exchange') {
+      const peer = bestCandidate.record;
+      const activeSession: ActiveSession = {
+        sessionId,
+        mode: 'exchange',
+        participants: [self.connectionId, peer.connectionId],
+        relayedFrom: new Set<string>(),
+        expiresAtMs: nowMs + config.sessionTtlMs,
+      };
+
+      // 排他マッチング：待機プールから即座に除外してセッションへ移行
+      standbyPool.delete(self.connectionId);
+      standbyPool.delete(peer.connectionId);
+      activeSessions.set(sessionId, activeSession);
+
+      const exchangeSession: Session = { sessionId, role: 'exchange' };
+      sendMessage(connections.get(self.connectionId), {
+        type: 'match:established',
+        session: exchangeSession,
+      });
+      sendMessage(connections.get(peer.connectionId), {
+        type: 'match:established',
+        session: exchangeSession,
+      });
+
+      logSafeEvent('match_established', {
+        mode: 'exchange',
+        timeDiffMs: bestCandidate.timeDiffMs,
+        proximityMethod: bestCandidate.method,
+        activeSessionCount: activeSessions.size,
+      });
+
+      return { ok: true, data: exchangeSession };
+    }
+
     const sender = self.role === 'sender' ? self : bestCandidate.record;
     const receiver = self.role === 'receiver' ? self : bestCandidate.record;
-    const sessionId = nextId('session');
 
     const activeSession: ActiveSession = {
       sessionId,
+      mode: 'oneway',
+      participants: [sender.connectionId, receiver.connectionId],
       senderConnectionId: sender.connectionId,
-      receiverConnectionId: receiver.connectionId,
-      senderStandbyId: sender.standbyId,
-      receiverStandbyId: receiver.standbyId,
+      relayedFrom: new Set<string>(),
       expiresAtMs: nowMs + config.sessionTtlMs,
     };
 
@@ -440,6 +484,7 @@ export function createRelayServer(config: RelayServerConfig): RelayServer {
     });
 
     logSafeEvent('match_established', {
+      mode: 'oneway',
       timeDiffMs: bestCandidate.timeDiffMs,
       proximityMethod: bestCandidate.method,
       activeSessionCount: activeSessions.size,
@@ -457,7 +502,13 @@ export function createRelayServer(config: RelayServerConfig): RelayServer {
     purgeExpired(nowMs);
 
     const session = activeSessions.get(sessionId);
-    if (!session || session.senderConnectionId !== connectionId) {
+    if (!session || !session.participants.includes(connectionId)) {
+      return { ok: false, error: 'SEND_FAILED' };
+    }
+    if (session.mode === 'oneway' && session.senderConnectionId !== connectionId) {
+      return { ok: false, error: 'SEND_FAILED' };
+    }
+    if (session.relayedFrom.has(connectionId)) {
       return { ok: false, error: 'SEND_FAILED' };
     }
 
@@ -466,8 +517,13 @@ export function createRelayServer(config: RelayServerConfig): RelayServer {
       return { ok: false, error: 'INVALID_LINK' };
     }
 
-    const receiverSocket = connections.get(session.receiverConnectionId);
-    const relayed = sendMessage(receiverSocket, {
+    const peerConnectionId =
+      session.participants[0] === connectionId
+        ? session.participants[1]
+        : session.participants[0];
+
+    const peerSocket = connections.get(peerConnectionId);
+    const relayed = sendMessage(peerSocket, {
       type: 'payload:receive',
       sessionId,
       payload,
@@ -478,27 +534,34 @@ export function createRelayServer(config: RelayServerConfig): RelayServer {
       return { ok: false, error: 'SEND_FAILED' };
     }
 
-    sendMessage(connections.get(session.senderConnectionId), {
+    sendMessage(connections.get(connectionId), {
       type: 'transfer:complete',
       sessionId,
     });
 
-    // ゼロ永続化：転送完了直後にインメモリ状態を即座に破棄
-    activeSessions.delete(sessionId);
-    standbyPool.delete(session.senderConnectionId);
-    standbyPool.delete(session.receiverConnectionId);
+    session.relayedFrom.add(connectionId);
 
-    logSafeEvent('payload_relayed', { itemCount: payload.items.length });
+    // ゼロ永続化：片方向は 1 件、相互交換は両方向（2 件）の転送完了直後にインメモリ状態を即座に破棄
+    const completed =
+      session.mode === 'oneway' || session.relayedFrom.size >= session.participants.length;
+    if (completed) {
+      activeSessions.delete(sessionId);
+      standbyPool.delete(session.participants[0]);
+      standbyPool.delete(session.participants[1]);
+    }
+
+    logSafeEvent('payload_relayed', {
+      mode: session.mode,
+      itemCount: payload.items.length,
+      sessionCompleted: completed,
+    });
     return { ok: true, data: undefined };
   }
 
   function handleLeave(connectionId: string): void {
     const removed = standbyPool.delete(connectionId);
     for (const [sessionId, session] of activeSessions.entries()) {
-      if (
-        session.senderConnectionId === connectionId ||
-        session.receiverConnectionId === connectionId
-      ) {
+      if (session.participants.includes(connectionId)) {
         activeSessions.delete(sessionId);
       }
     }

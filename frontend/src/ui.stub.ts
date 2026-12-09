@@ -17,13 +17,14 @@ import type {
   ReceivedRecord,
   SafeLink,
   Template,
-} from '../../shared/types';
-import type { UiHandlers, UiModule } from './contracts';
+} from '../../backend/shared/types';
+import type { UiHandlers, UiModule } from '../../backend/client/src/contracts';
 
 type ScreenName =
   | 'home'
   | 'roleSelect'
   | 'itemPicker'
+  | 'readyToExchange'
   | 'readyToSend'
   | 'waitingReceive'
   | 'receivedLinks'
@@ -134,8 +135,9 @@ function render(): void {
       const row = document.createElement('div');
       row.className = 'row';
       row.append(
-        createButton('送信側 (sender)', () => void handlers.onSelectRole('sender'), 'primary'),
-        createButton('受信側 (receiver)', () => void handlers.onSelectRole('receiver'), 'primary'),
+        createButton('相互交換 (exchange)', () => void handlers.onSelectRole('exchange'), 'primary'),
+        createButton('送信側 (sender)', () => void handlers.onSelectRole('sender')),
+        createButton('受信側 (receiver)', () => void handlers.onSelectRole('receiver')),
         createButton('キャンセル (onCancel)', () => handlers.onCancel(), 'danger'),
       );
       card.append(heading, row);
@@ -180,13 +182,16 @@ function render(): void {
       break;
     }
 
+    case 'readyToExchange':
     case 'readyToSend':
     case 'waitingReceive': {
       const heading = document.createElement('h2');
       heading.textContent =
-        currentScreen === 'readyToSend'
-          ? '送信待機中（端末を接触させてください）'
-          : '受信待機中（端末を接触させてください）';
+        currentScreen === 'readyToExchange'
+          ? '相互交換待機中（端末を接触させてください）'
+          : currentScreen === 'readyToSend'
+            ? '送信待機中（端末を接触させてください）'
+            : '受信待機中（端末を接触させてください）';
       const note = document.createElement('p');
       note.textContent =
         'PC テストでは「擬似接触を発火」ボタンを押すと sensor.stub の onTap が発火します。';
@@ -337,6 +342,13 @@ export function showRoleSelect(): void {
   render();
 }
 
+export function showReadyToExchange(): void {
+  console.log('[ui.stub] showReadyToExchange');
+  currentScreen = 'readyToExchange';
+  lastError = null;
+  render();
+}
+
 export function showReadyToSend(): void {
   console.log('[ui.stub] showReadyToSend');
   currentScreen = 'readyToSend';
@@ -415,6 +427,7 @@ export const uiStub: UiModule = {
   bindHandlers,
   showHome,
   showRoleSelect,
+  showReadyToExchange,
   showReadyToSend,
   showWaitingReceive,
   showEditor,

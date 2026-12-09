@@ -6,16 +6,21 @@
  * - βテスト用 UI（`uiBeta`）と手動接触テストトリガーを接続して `app.startApp()` を起動する
  */
 
-import { createApp } from './app';
-import type { LinkModule, NetModule, SensorModule, StoreModule } from './contracts';
-import { linkStub } from './link.stub';
-import { linkReal } from './link';
-import { netStub } from './net.stub';
-import { netReal } from './net';
-import { sensorStub } from './sensor.stub';
-import { sensorReal, triggerManualTap } from './sensor';
-import { storeStub } from './store.stub';
-import { storeReal } from './store';
+import { createApp } from '../../backend/client/src/app';
+import type {
+  LinkModule,
+  NetModule,
+  SensorModule,
+  StoreModule,
+} from '../../backend/client/src/contracts';
+import { linkStub } from '../../backend/client/src/link.stub';
+import { linkReal } from '../../backend/client/src/link';
+import { netStub } from '../../backend/client/src/net.stub';
+import { netReal } from '../../backend/client/src/net';
+import { sensorStub } from '../../backend/client/src/sensor.stub';
+import { sensorReal, triggerManualTap } from '../../backend/client/src/sensor';
+import { storeStub } from '../../backend/client/src/store.stub';
+import { storeReal } from '../../backend/client/src/store';
 import { bindManualTapTrigger, uiBeta } from './ui';
 
 const link: LinkModule = { ...linkStub, ...linkReal };

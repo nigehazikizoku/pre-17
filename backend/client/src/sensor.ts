@@ -16,6 +16,16 @@
 import type { TapEvent } from '../../shared/types';
 import type { SensorModule } from './contracts';
 
+// ============================================================================
+// 【センサー感度の調整メモ】
+// - 端末を軽く当てても反応しにくい場合（特に iPad など重い端末）は、
+//   下の `LINEAR_ACCEL_THRESHOLD` と `GRAVITY_DELTA_THRESHOLD` の数値を下げてください。
+//   （目安：標準スマホ=8〜11 / 軽めのコツン・iPad対応=5〜7 / 誤爆が多い場合は上げる）
+// - `LINEAR_ACCEL_THRESHOLD`: 重力除去済み加速度（`e.acceleration`）が取れる端末で優先使用
+// - `GRAVITY_DELTA_THRESHOLD`: 重力込み加速度（`e.accelerationIncludingGravity`）の差分判定
+// - `TAP_COOLDOWN_MS`: 1回のコツンで二重送信しないための待ち時間（ミリ秒）
+// ============================================================================
+
 /** 線形加速度（重力除去済み）の接触検知閾値（m/s²） */
 const LINEAR_ACCEL_THRESHOLD = 11;
 /** 重力込み加速度の差分（ハイパス）接触検知閾値（m/s²） */

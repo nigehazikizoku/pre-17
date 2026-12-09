@@ -135,6 +135,21 @@ export function deleteItem(itemId: string): Result {
   if (!writeJson(ITEMS_KEY, next)) {
     return { ok: false, error: 'STORAGE_FAILED' };
   }
+
+  // 削除した項目を参照していたプリセット（テンプレート）からも整合性のために除外する
+  const templates = listTemplates();
+  let changed = false;
+  const cleanedTemplates = templates.map((tpl) => {
+    const filtered = tpl.itemIds.filter((id) => id !== itemId);
+    if (filtered.length !== tpl.itemIds.length) {
+      changed = true;
+    }
+    return { ...tpl, itemIds: filtered };
+  });
+  if (changed) {
+    writeJson(TEMPLATES_KEY, cleanedTemplates);
+  }
+
   return { ok: true, data: undefined };
 }
 

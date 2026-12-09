@@ -6,7 +6,7 @@ export default defineConfig({
     port: 5173,
     allowedHosts: true,
     fs: {
-      // backend/shared/types.ts を安全に参照できるように許可
+      // backend/client/src/* および backend/shared/types.ts を安全に参照できるように許可
       allow: ['..'],
     },
     proxy: {

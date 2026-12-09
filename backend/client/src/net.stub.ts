@@ -38,15 +38,15 @@ export async function enterStandby(
 }
 
 export async function notifyTapAndMatch(event: TapEvent): Promise<Result<Session>> {
-  const role: Role = standbyRole ?? 'sender';
+  const role: Role = standbyRole ?? 'exchange';
   const session: Session = {
     sessionId: 'dummy-session',
     role,
   };
   console.log('[net.stub] notifyTapAndMatch', { timestamp: event.timestamp, session });
 
-  // 受信側テスト時はマッチング成立の直後にダミーペイロード受信を擬似発火する
-  if (role === 'receiver' && onPayloadCallback) {
+  // 相互交換・受信側テスト時はマッチング成立の直後にダミーペイロード受信を擬似発火する
+  if ((role === 'receiver' || role === 'exchange') && onPayloadCallback) {
     const callback = onPayloadCallback;
     if (dummyReceiveTimer !== null) {
       clearTimeout(dummyReceiveTimer);
