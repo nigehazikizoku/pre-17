@@ -23,7 +23,7 @@ const config: RelayServerConfig = {
   maxTimeDiffMs: readNumberEnv('MATCH_MAX_TIME_DIFF_MS', 500),
   maxDistanceMeters: readNumberEnv('MATCH_MAX_DISTANCE_METERS', 50),
   standbyTtlMs: readNumberEnv('STANDBY_TTL_MS', 60_000),
-  sessionTtlMs: readNumberEnv('SESSION_TTL_MS', 15_000),
+  sessionTtlMs: readNumberEnv('SESSION_TTL_MS', 60_000),
   allowOpenBetaMatching: process.env.MATCH_ALLOW_OPEN_BETA === 'true',
 };
 

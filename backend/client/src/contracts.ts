@@ -78,6 +78,7 @@ export interface UiHandlers {
   onSelectRole: (role: Role) => void | Promise<void>;
   onRequestSensorPermission: () => Promise<boolean>;
   onSelectItems: (itemIds: string[], templateIds?: string[]) => void | Promise<void>;
+  onConfirmSend?: () => void | Promise<void>;
   onOpenLink: (link: SafeLink) => void;
   onCancel: () => void;
   onOpenEditor: () => void;
@@ -96,6 +97,7 @@ export interface UiModule {
   showReadyToExchange(): void;
   showReadyToSend(): void;
   showWaitingReceive(): void;
+  showMatchConfirm?: (session: Session) => void;
   showEditor(items: ContactItem[], templates: Template[]): void;
   showItemPicker(items: ContactItem[], templates: Template[]): void;
   playSendAnimation(): void;

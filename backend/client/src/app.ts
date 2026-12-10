@@ -78,6 +78,9 @@ export function createApp(deps: AppDependencies): AppController {
   let pendingPayload: SharePayload | null = null;
   let activeSession: Session | null = null;
   let isProcessingTap = false;
+  let awaitingConfirm = false;
+  let bufferedReceiveRaw: unknown = undefined;
+  let hasBufferedReceive = false;
   let exchangeSendDone = false;
   let exchangeReceiveDone = false;
 
@@ -87,6 +90,9 @@ export function createApp(deps: AppDependencies): AppController {
     pendingPayload = null;
     activeSession = null;
     isProcessingTap = false;
+    awaitingConfirm = false;
+    bufferedReceiveRaw = undefined;
+    hasBufferedReceive = false;
     exchangeSendDone = false;
     exchangeReceiveDone = false;
   }
@@ -138,16 +144,25 @@ export function createApp(deps: AppDependencies): AppController {
   }
 
   async function onSelectItems(itemIds: string[], templateIds?: string[]): Promise<void> {
+    // 空配列指定時は「受信のみ（空データ送信）」として receiver ロールで待機登録する
+    if (itemIds.length === 0 && (!templateIds || templateIds.length === 0)) {
+      await onSelectRole('receiver');
+      return;
+    }
+
     const resolvedItems = store.resolveItems(itemIds, templateIds);
     const payload = buildPayload(resolvedItems);
     if (payload.items.length === 0) {
-      ui.showError('INVALID_LINK');
+      await onSelectRole('receiver');
       return;
     }
 
     const targetRole: Role = pendingRole === 'sender' ? 'sender' : 'exchange';
     currentRole = targetRole;
     pendingPayload = payload;
+    awaitingConfirm = false;
+    bufferedReceiveRaw = undefined;
+    hasBufferedReceive = false;
     exchangeSendDone = false;
     exchangeReceiveDone = false;
 
@@ -168,22 +183,49 @@ export function createApp(deps: AppDependencies): AppController {
     });
   }
 
-  async function handleTap(event: TapEvent): Promise<void> {
-    if (isProcessingTap) {
+  function processReceivedPayload(raw: unknown): void {
+    sensor.stopTapDetection();
+
+    const effectiveRole = activeSession?.role ?? currentRole;
+
+    const sanitizedResult = link.sanitizePayload(raw);
+    if (!sanitizedResult.ok) {
+      ui.showError(sanitizedResult.error);
+      if (effectiveRole !== 'exchange' || exchangeSendDone) {
+        net.leaveStandby();
+        resetInternalState();
+      } else {
+        exchangeReceiveDone = true;
+      }
       return;
     }
-    isProcessingTap = true;
 
-    const matchResult = await net.notifyTapAndMatch(event);
-    if (!matchResult.ok) {
-      isProcessingTap = false;
-      ui.showError(matchResult.error);
+    const historyResult = store.addHistory(sanitizedResult.data);
+    if (!historyResult.ok) {
+      ui.showError(historyResult.error);
+      if (effectiveRole !== 'exchange' || exchangeSendDone) {
+        net.leaveStandby();
+        resetInternalState();
+      } else {
+        exchangeReceiveDone = true;
+      }
       return;
     }
 
-    const session = matchResult.data;
-    activeSession = session;
+    ui.playReceiveAnimation();
+    ui.showReceivedLinks(sanitizedResult.data);
 
+    if (effectiveRole === 'exchange' && !exchangeSendDone) {
+      // 相互交換：自分の sendPayload 完了を待ってからソケットを閉じる
+      exchangeReceiveDone = true;
+      return;
+    }
+
+    net.leaveStandby();
+    resetInternalState();
+  }
+
+  async function executeSessionSend(session: Session): Promise<void> {
     if (session.role === 'exchange' || session.role === 'sender') {
       const payloadToSend = pendingPayload;
       if (!payloadToSend) {
@@ -193,7 +235,7 @@ export function createApp(deps: AppDependencies): AppController {
       }
 
       sensor.stopTapDetection();
-      if (!exchangeReceiveDone) {
+      if (!exchangeReceiveDone && !hasBufferedReceive) {
         ui.playSendAnimation();
       }
 
@@ -218,6 +260,13 @@ export function createApp(deps: AppDependencies): AppController {
 
       // 相互交換：自分の送信完了を記録し、相手からの受信も完了していれば片付ける
       exchangeSendDone = true;
+      if (hasBufferedReceive) {
+        const raw = bufferedReceiveRaw;
+        bufferedReceiveRaw = undefined;
+        hasBufferedReceive = false;
+        processReceivedPayload(raw);
+        return;
+      }
       if (exchangeReceiveDone) {
         net.leaveStandby();
         resetInternalState();
@@ -225,48 +274,60 @@ export function createApp(deps: AppDependencies): AppController {
       return;
     }
 
-    // 片方向受信側：マッチング成立後、net 経由で handleReceive が呼ばれるのを待つ
+    // 片方向受信側：既に届いているペイロードがあれば即座に反映し、未着なら受信を待つ
     isProcessingTap = false;
+    if (hasBufferedReceive) {
+      const raw = bufferedReceiveRaw;
+      bufferedReceiveRaw = undefined;
+      hasBufferedReceive = false;
+      processReceivedPayload(raw);
+    }
+  }
+
+  async function handleTap(event: TapEvent): Promise<void> {
+    if (isProcessingTap || awaitingConfirm) {
+      return;
+    }
+    isProcessingTap = true;
+
+    const matchResult = await net.notifyTapAndMatch(event);
+    if (!matchResult.ok) {
+      isProcessingTap = false;
+      ui.showError(matchResult.error);
+      return;
+    }
+
+    const session = matchResult.data;
+    activeSession = session;
+
+    // 確認画面フックを持つ UI では、セッションを維持したままユーザーの確認→送信操作を待つ
+    if (ui.showMatchConfirm) {
+      sensor.stopTapDetection();
+      isProcessingTap = false;
+      awaitingConfirm = true;
+      ui.showMatchConfirm(session);
+      return;
+    }
+
+    await executeSessionSend(session);
+  }
+
+  async function onConfirmSend(): Promise<void> {
+    if (!activeSession || !awaitingConfirm) {
+      return;
+    }
+    awaitingConfirm = false;
+    await executeSessionSend(activeSession);
   }
 
   function handleReceive(raw: unknown): void {
-    sensor.stopTapDetection();
-
-    const sanitizedResult = link.sanitizePayload(raw);
-    if (!sanitizedResult.ok) {
-      ui.showError(sanitizedResult.error);
-      if (currentRole !== 'exchange' || exchangeSendDone) {
-        net.leaveStandby();
-        resetInternalState();
-      } else {
-        exchangeReceiveDone = true;
-      }
+    if (awaitingConfirm) {
+      // 確認・発射操作が完了するまで一時保持し、キャンセル時は破棄する
+      bufferedReceiveRaw = raw;
+      hasBufferedReceive = true;
       return;
     }
-
-    const historyResult = store.addHistory(sanitizedResult.data);
-    if (!historyResult.ok) {
-      ui.showError(historyResult.error);
-      if (currentRole !== 'exchange' || exchangeSendDone) {
-        net.leaveStandby();
-        resetInternalState();
-      } else {
-        exchangeReceiveDone = true;
-      }
-      return;
-    }
-
-    ui.playReceiveAnimation();
-    ui.showReceivedLinks(sanitizedResult.data);
-
-    if (currentRole === 'exchange' && !exchangeSendDone) {
-      // 相互交換：自分の sendPayload 完了を待ってからソケットを閉じる
-      exchangeReceiveDone = true;
-      return;
-    }
-
-    net.leaveStandby();
-    resetInternalState();
+    processReceivedPayload(raw);
   }
 
   function onOpenLink(safeLink: SafeLink): void {
@@ -369,6 +430,7 @@ export function createApp(deps: AppDependencies): AppController {
     onSelectRole,
     onRequestSensorPermission,
     onSelectItems,
+    onConfirmSend,
     onOpenLink,
     onCancel,
     onOpenEditor,

@@ -371,12 +371,16 @@ export function createRelayServer(config: RelayServerConfig): RelayServer {
     self.tap = event;
     self.tapReceivedAtMs = nowMs;
 
-    const targetRole: Role =
-      self.role === 'exchange'
-        ? 'exchange'
-        : self.role === 'sender'
-          ? 'receiver'
-          : 'sender';
+    function rolesCanMatch(roleA: Role, roleB: Role): boolean {
+      if (roleA === 'exchange') {
+        return roleB === 'exchange' || roleB === 'receiver';
+      }
+      if (roleA === 'sender') {
+        return roleB === 'receiver';
+      }
+      return roleB === 'sender' || roleB === 'exchange';
+    }
+
     let bestCandidate: {
       record: StandbyRecord;
       timeDiffMs: number;
@@ -387,7 +391,7 @@ export function createRelayServer(config: RelayServerConfig): RelayServer {
       if (other.connectionId === self.connectionId) {
         continue;
       }
-      if (other.role !== targetRole || other.tapReceivedAtMs === undefined) {
+      if (!rolesCanMatch(self.role, other.role) || other.tapReceivedAtMs === undefined) {
         continue;
       }
       if (other.expiresAtMs <= nowMs) {
@@ -419,7 +423,7 @@ export function createRelayServer(config: RelayServerConfig): RelayServer {
 
     const sessionId = nextId('session');
 
-    if (self.role === 'exchange') {
+    if (self.role === 'exchange' && bestCandidate.record.role === 'exchange') {
       const peer = bestCandidate.record;
       const activeSession: ActiveSession = {
         sessionId,
@@ -454,8 +458,8 @@ export function createRelayServer(config: RelayServerConfig): RelayServer {
       return { ok: true, data: exchangeSession };
     }
 
-    const sender = self.role === 'sender' ? self : bestCandidate.record;
     const receiver = self.role === 'receiver' ? self : bestCandidate.record;
+    const sender = receiver.connectionId === self.connectionId ? bestCandidate.record : self;
 
     const activeSession: ActiveSession = {
       sessionId,
