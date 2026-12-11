@@ -900,7 +900,7 @@ function buildModeEntries(): void {
     id: '__plus_single__',
     label: '+',
     title: 'リンクを追加 / 受信のみ',
-    subtitle: 'タップで追加 ・ ↓で履歴 ・ ↑で空送信',
+    subtitle: 'ダブルタップで追加 ・ ↑で受信のみ',
     hue: null,
     innerHues: null,
     itemIds: [],
@@ -949,7 +949,7 @@ function buildModeEntries(): void {
     id: '__plus_pkg__',
     label: '+',
     title: 'パッケージ作成 / 受信のみ',
-    subtitle: 'タップで作成 ・ ↓で履歴 ・ ↑で空送信',
+    subtitle: 'ダブルタップで追加 ・ ↑で受信のみ',
     hue: null,
     innerHues: null,
     itemIds: [],
@@ -2536,7 +2536,7 @@ function mountUi(): void {
           </div>
           <div class="bottom-circle" id="bottom-circle"></div>
           <div class="bottom-swipe-zone" id="bottom-swipe-zone">
-            <span class="dome-hint">タップ / ↑: 履歴 ・ ↔: 切替</span>
+            <span class="dome-hint">タップ / ↑: 履歴</span>
           </div>
           <div id="pbar"><span id="plab"></span></div>
           <div id="pdot"></div>
@@ -2925,16 +2925,9 @@ function mountUi(): void {
     }
     if (gesture === 'down') {
       if (!cancel && dnDy > 70) {
-        const si = selIdx();
-        const entry = modes[currentModeIndex]!.items[si];
-        playClickTick(950);
-        if (entry?.kind === 'plus') {
-          dnSp.go(1);
-          setMenu(true);
-        } else {
-          dnSp.set(1);
-          openEdit({ modeIndex: currentModeIndex, itemIndex: si });
-        }
+        const d0 = dnSp.x;
+        dnSp.on = false;
+        switchModeWithWave(currentModeIndex === 0 ? 1 : 0, d0);
       } else {
         dnSp.go(1);
       }
@@ -2957,8 +2950,7 @@ function mountUi(): void {
     if (!gesture && !cancel && downCard?.dataset.i !== undefined) {
       const ti = Number(downCard.dataset.i);
       const nowT = performance.now();
-      const tappedItem = modes[currentModeIndex]!.items[ti];
-      // Double-tap any card opens editor
+      // Double-tap any card (single / package / "+") opens editor
       if (lastTap.i === ti && lastTap.m === currentModeIndex && nowT - lastTap.t < 380) {
         lastTap = { t: 0, i: -1, m: -1 };
         snapToNearest();
@@ -2966,11 +2958,6 @@ function mountUi(): void {
         return;
       }
       lastTap = { t: nowT, i: ti, m: currentModeIndex };
-      // Single tap on centered "+" card also opens editor directly
-      if (ti === selIdx() && tappedItem?.kind === 'plus') {
-        openEdit({ modeIndex: currentModeIndex, itemIndex: ti });
-        return;
-      }
       // Single tap on side card rotates it to center
       if (ti !== selIdx()) {
         const n = cardElements.length;
@@ -3001,13 +2988,13 @@ function mountUi(): void {
   dialStageEl.addEventListener('pointerup', (e) => handleDialUp(e, false));
   dialStageEl.addEventListener('pointercancel', (e) => handleDialUp(e, true));
 
-  /* ---------- Bottom Dome Zone (Tap / Up = History Sheet / Side = Mode Wave) ---------- */
+  /* ---------- Bottom Dome Zone (Tap / Up = History Sheet) ---------- */
   let zoneDrag = false;
   let zoneStartX = 0;
   let zoneStartY = 0;
   let zoneDeltaX = 0;
   let zoneDeltaY = 0;
-  let zoneMode: '' | 'sheet' | 'wave' = '';
+  let zoneMode: '' | 'sheet' = '';
   let zoneS: Array<{ t: number; y: number }> = [];
 
   zoneEl.addEventListener('pointerdown', (e) => {
@@ -3039,8 +3026,6 @@ function mountUi(): void {
       menuSp.on = false;
       infoVis.go(0);
       menuSheetEl.classList.add('on');
-    } else if (!zoneMode && Math.abs(zoneDeltaX) > 22 && Math.abs(zoneDeltaX) > Math.abs(zoneDeltaY)) {
-      zoneMode = 'wave';
     }
     if (zoneMode === 'sheet') {
       zoneS.push({ t: performance.now(), y: zoneDeltaY });
@@ -3071,12 +3056,6 @@ function mountUi(): void {
         v = -(b.y - a.y) / Math.max(0.001, (b.t - a.t) / 1000) / MH;
       }
       setMenu(menuSp.x > 0.3 || v > 1.2, v);
-      return;
-    }
-    if (zoneMode === 'wave') {
-      if (Math.abs(zoneDeltaX) > 28) {
-        switchModeWithWave(currentModeIndex === 0 ? 1 : 0);
-      }
       return;
     }
     // 半円タップで履歴画面（ドーム拡大シート）を開く
