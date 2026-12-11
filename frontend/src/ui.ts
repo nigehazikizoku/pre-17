@@ -3,7 +3,7 @@
  *
  * 【責務】
  * - `UiModule` 契約を満たし、スマホ 2 台および PC 2 タブで実際に一括交換を試せる画面を提供する
- * - 送信側・受信側の両待機画面に iOS Safari 用センサー許可ボタンと手動接触テストボタンを配置する
+ * - 待機画面のボタンタップ操作により、同時マッチング・連絡先交換を実行する
  *
  * 【疎結合ルール（厳守）】
  * - `app.ts` や他モジュールを一切 import しない。
@@ -32,10 +32,10 @@ type ScreenName =
 
 const ERROR_MESSAGES: Record<ErrorCode, string> = {
   INVALID_LINK: 'リンク形式が不正です（https://, tel:, mailto: のみ利用できます）',
-  PERMISSION_DENIED: '加速度センサーの許可が拒否されました。ブラウザ設定を確認するか手動ボタンをお試しください。',
-  MATCH_TIMEOUT: '相手とタイミングが合いませんでした。もう一度同時に端末を当ててください。',
-  SEND_FAILED: 'データ送信に失敗しました。再度お試しください。',
-  DISCONNECTED: 'サーバーとの接続が切れました。ネットワークとサーバー起動を確認してください。',
+  PERMISSION_DENIED: '接続の権限取得に失敗しました。もう一度お試しください。',
+  MATCH_TIMEOUT: '相手とタイミングが合いませんでした。もう一度タイミングを合わせてボタンを押してください。',
+  SEND_FAILED: 'データ送信に失敗しました。ホームに戻って再度お試しください。',
+  DISCONNECTED: 'サーバーとの接続が切れました。ネットワークとサーバー起動を確認して再度お試しください。',
   STORAGE_FAILED: '端末内ストレージの保存に失敗しました。',
 };
 
@@ -50,18 +50,27 @@ let currentHistory: ReceivedRecord[] = [];
 let bannerMessage: string | null = null;
 let bannerTone: 'info' | 'success' | 'error' = 'info';
 let pendingEditorNotice: string | null = null;
-let sensorGranted = false;
+let isMatching = false;
 let sentCompleted = false;
+let standbyClosed = false;
 let editingItemId: string | null = null;
 let editingTemplateId: string | null = null;
 let activePresetId: string | null = null;
 let selectedPickerIds = new Set<string>();
 
 /**
- * `main.ts` から手動接触テスト関数を注入するためのフック（疎結合維持）。
+ * `main.ts` からタップイベント発火関数を注入するためのフック（疎結合維持）。
  */
 export function bindManualTapTrigger(trigger: () => boolean): void {
   manualTapTrigger = trigger;
+}
+
+function isStandbyScreen(screen: ScreenName): boolean {
+  return (
+    screen === 'readyToExchange' ||
+    screen === 'readyToSend' ||
+    screen === 'waitingReceive'
+  );
 }
 
 function getRoot(): HTMLElement | null {
@@ -91,9 +100,11 @@ function button(
   onClick: () => void,
   variant: 'primary' | 'secondary' | 'danger' | 'ghost' = 'secondary',
   small = false,
+  disabled = false,
 ): HTMLButtonElement {
   const btn = el('button', `btn btn-${variant}${small ? ' btn-sm' : ''}`, label);
   btn.type = 'button';
+  btn.disabled = disabled;
   btn.addEventListener('click', onClick);
   return btn;
 }
@@ -153,12 +164,12 @@ function render(): void {
   switch (currentScreen) {
     case 'home': {
       main.append(
-        el('h1', 'title', 'スマホを当てて連絡先を交換'),
-        el('p', 'muted', '2台同時に軽くコンッと当てるだけで、選んだSNS・連絡先をお互いにまとめて交換できます。'),
+        el('h1', 'title', 'ボタンをタップして連絡先を交換'),
+        el('p', 'muted', '2台でタイミングを合わせてボタンをタップするだけで、選んだSNS・連絡先をお互いにまとめて交換できます。'),
       );
       const actions = el('div', 'stack');
       actions.append(
-        button('🤝 お互いに交換する（1回のコツン）', () => void handlers.onSelectRole('exchange'), 'primary'),
+        button('🤝 お互いに交換する（1回のタップ）', () => void handlers.onSelectRole('exchange'), 'primary'),
         button('📤📥 片方向で送る / 受け取る', () => handlers.onFindDevice(), 'secondary'),
         button('✏️ 自分のURL・プリセットを編集', () => handlers.onOpenEditor(), 'secondary'),
         button('🕘 受信履歴を見る', () => handlers.onOpenHistory(), 'secondary'),
@@ -170,7 +181,7 @@ function render(): void {
     case 'roleSelect': {
       main.append(
         el('h2', 'subtitle', '交換方法を選ぶ'),
-        el('p', 'muted', '基本は「お互いに交換」で1回のコツンで双方向交換できます。一方的に渡したい場合は送る／受け取るを選んでください。'),
+        el('p', 'muted', '基本は「お互いに交換」で1回のタップで双方向交換できます。一方的に渡したい場合は送る／受け取るを選んでください。'),
       );
       const stack = el('div', 'stack');
       stack.append(
@@ -273,7 +284,7 @@ function render(): void {
       const stack = el('div', 'stack');
       stack.append(
         button(
-          `この内容で接触待機へ（${selectedPickerIds.size}件）`,
+          `この内容で接続待機へ（${selectedPickerIds.size}件）`,
           () => {
             if (selectedPickerIds.size === 0) {
               bannerTone = 'error';
@@ -297,86 +308,96 @@ function render(): void {
     case 'waitingReceive': {
       const isExchange = currentScreen === 'readyToExchange';
       const isSender = currentScreen === 'readyToSend';
-      const icon = sentCompleted
-        ? isExchange
-          ? '⏳'
-          : '✅'
-        : isExchange
-          ? '🤝'
-          : isSender
-            ? '📤'
-            : '📥';
+      const icon = standbyClosed
+        ? '⚠️'
+        : sentCompleted
+          ? isExchange
+            ? '⏳'
+            : '✅'
+          : isMatching
+            ? '⏳'
+            : isExchange
+              ? '🤝'
+              : isSender
+                ? '📤'
+                : '📥';
       const pulse = el('div', sentCompleted && !isExchange ? 'radar radar-done' : 'radar', icon);
+
+      const headingText = standbyClosed
+        ? '待機が終了しました'
+        : sentCompleted
+          ? isExchange
+            ? '送信完了！相手の連絡先を受信中…'
+            : '送信が完了しました！'
+          : isMatching
+            ? '相手とタイミングを照合中…'
+            : isExchange
+              ? '相互交換待機中… ボタンを押してください'
+              : isSender
+                ? '送信待機中… ボタンを押してください'
+                : '受信待機中… ボタンを押してください';
+
+      const descriptionText = standbyClosed
+        ? '接続が終了したため、ホームに戻ってからもう一度お試しください。'
+        : sentCompleted
+          ? isExchange
+            ? 'まもなく相手の連絡先が表示されます。'
+            : '相手の画面に連絡先が表示されています。'
+          : isMatching
+            ? '相手のタップを待っています。そのまましばらくお待ちください。'
+            : isExchange
+              ? '両端末で待機画面を開き、タイミングを合わせて下のボタンをタップするとお互いに連絡先を交換します。'
+              : '両端末で待機画面を開き、タイミングを合わせて下のボタンをタップすると接続・受け渡しを行います。';
+
       main.append(
         pulse,
-        el(
-          'h2',
-          'subtitle center',
-          sentCompleted
-            ? isExchange
-              ? '送信完了！相手の連絡先を受信中…'
-              : '送信が完了しました！'
-            : isExchange
-              ? '相互交換待機中… 端末を当ててください'
-              : isSender
-                ? '送信待機中… 端末を当ててください'
-                : '受信待機中… 端末を当ててください',
-        ),
-        el(
-          'p',
-          'muted center',
-          sentCompleted
-            ? isExchange
-              ? 'まもなく相手の連絡先が表示されます。'
-              : '相手の画面に連絡先が表示されています。'
-            : isExchange
-              ? '両端末で相互交換の待機画面を開いたまま軽く接触させると、1回のコツンでお互いの連絡先を交換します。'
-              : '両端末で待機画面を開いたまま軽く接触させると、同時振動マッチングで自動交換します。',
-        ),
+        el('h2', 'subtitle center', headingText),
+        el('p', 'muted center', descriptionText),
       );
 
       const stack = el('div', 'stack');
-      if (!sentCompleted) {
-        if (!sensorGranted) {
-          stack.append(
-            button(
-              '📳 センサーを有効にする（iPhone / iPad は必須）',
-              () => {
-                void handlers.onRequestSensorPermission().then((ok) => {
-                  sensorGranted = ok;
-                  if (ok) {
-                    bannerTone = 'success';
-                    bannerMessage = '加速度センサーが有効になりました。端末を当ててください！';
-                    render();
-                  }
-                });
-              },
-              'secondary',
-            ),
-          );
-        }
+      if (!sentCompleted && !standbyClosed) {
+        const tapButtonLabel = isMatching
+          ? '⏳ 相手と照合中...'
+          : isExchange
+            ? '🤝 タップして交換する'
+            : isSender
+              ? '📤 タップして送信する'
+              : '📥 タップして接続する';
 
         stack.append(
           button(
-            '👆 手動で接触テスト（PC / HTTP 環境用）',
+            tapButtonLabel,
             () => {
-              if (!manualTapTrigger) {
+              if (isMatching || sentCompleted || standbyClosed || !manualTapTrigger) {
                 return;
               }
+              isMatching = true;
               const fired = manualTapTrigger();
-              if (fired) {
+              if (!fired) {
+                isMatching = false;
+                return;
+              }
+              if (isMatching) {
                 bannerTone = 'info';
-                bannerMessage = '接触イベントを送信しました。相手の接触と照合中...';
+                bannerMessage = '接続イベントを送信しました。相手のタップと照合中...';
                 render();
               }
             },
             'primary',
+            false,
+            isMatching,
           ),
         );
       }
 
+      const showReturnHome = sentCompleted || standbyClosed;
       stack.append(
-        button(sentCompleted ? 'ホームに戻る' : 'キャンセル', () => handlers.onCancel(), sentCompleted ? 'primary' : 'danger'),
+        button(
+          showReturnHome ? 'ホームに戻る' : 'キャンセル',
+          () => handlers.onCancel(),
+          showReturnHome ? 'primary' : 'danger',
+        ),
       );
       main.appendChild(stack);
       break;
@@ -761,44 +782,57 @@ export function bindHandlers(handlers: UiHandlers): void {
 
 export function showHome(): void {
   currentScreen = 'home';
+  isMatching = false;
   sentCompleted = false;
+  standbyClosed = false;
   bannerMessage = null;
   render();
 }
 
 export function showRoleSelect(): void {
   currentScreen = 'roleSelect';
+  isMatching = false;
   sentCompleted = false;
+  standbyClosed = false;
   bannerMessage = null;
   render();
 }
 
 export function showReadyToExchange(): void {
   currentScreen = 'readyToExchange';
+  isMatching = false;
   sentCompleted = false;
+  standbyClosed = false;
   bannerTone = 'info';
-  bannerMessage = '相互交換の待機登録が完了しました。両端末を当ててください。';
+  bannerMessage = '相互交換の待機登録が完了しました。タイミングを合わせてボタンを押してください。';
   render();
 }
 
 export function showReadyToSend(): void {
   currentScreen = 'readyToSend';
+  isMatching = false;
   sentCompleted = false;
+  standbyClosed = false;
   bannerTone = 'info';
-  bannerMessage = 'サーバー待機登録が完了しました。相手と端末を当ててください。';
+  bannerMessage = 'サーバー待機登録が完了しました。タイミングを合わせてボタンを押してください。';
   render();
 }
 
 export function showWaitingReceive(): void {
   currentScreen = 'waitingReceive';
+  isMatching = false;
   sentCompleted = false;
+  standbyClosed = false;
   bannerTone = 'info';
-  bannerMessage = 'サーバー待機登録が完了しました。相手と端末を当ててください。';
+  bannerMessage = 'サーバー待機登録が完了しました。タイミングを合わせてボタンを押してください。';
   render();
 }
 
 export function showEditor(items: ContactItem[], templates: Template[]): void {
   currentScreen = 'editor';
+  isMatching = false;
+  sentCompleted = false;
+  standbyClosed = false;
   currentItems = items;
   currentTemplates = templates;
   if (pendingEditorNotice) {
@@ -813,6 +847,9 @@ export function showEditor(items: ContactItem[], templates: Template[]): void {
 
 export function showItemPicker(items: ContactItem[], templates: Template[]): void {
   currentScreen = 'itemPicker';
+  isMatching = false;
+  sentCompleted = false;
+  standbyClosed = false;
   currentItems = items;
   currentTemplates = templates;
   bannerMessage = null;
@@ -844,7 +881,9 @@ export function showItemPicker(items: ContactItem[], templates: Template[]): voi
 
 export function playSendAnimation(): void {
   triggerHapticFeedback();
+  isMatching = false;
   sentCompleted = true;
+  standbyClosed = false;
   bannerTone = 'success';
   bannerMessage = '✨ マッチング成立！連絡先を送信しました。';
   render();
@@ -852,12 +891,16 @@ export function playSendAnimation(): void {
 
 export function playReceiveAnimation(): void {
   triggerHapticFeedback();
+  isMatching = false;
+  standbyClosed = false;
   bannerTone = 'success';
   bannerMessage = '✨ マッチング成立！連絡先を受信しました。';
 }
 
 export function showReceivedLinks(links: SafeLink[]): void {
   currentScreen = 'receivedLinks';
+  isMatching = false;
+  standbyClosed = false;
   currentReceivedLinks = links;
   render();
 }
@@ -871,6 +914,9 @@ export function confirmOpenLink(link: SafeLink): boolean {
 
 export function showHistory(records: ReceivedRecord[]): void {
   currentScreen = 'history';
+  isMatching = false;
+  sentCompleted = false;
+  standbyClosed = false;
   currentHistory = records;
   bannerMessage = null;
   render();
@@ -878,6 +924,17 @@ export function showHistory(records: ReceivedRecord[]): void {
 
 export function showError(error: ErrorCode): void {
   pendingEditorNotice = null;
+  isMatching = false;
+  if (
+    isStandbyScreen(currentScreen) &&
+    (error === 'DISCONNECTED' ||
+      error === 'SEND_FAILED' ||
+      error === 'INVALID_LINK' ||
+      error === 'STORAGE_FAILED')
+  ) {
+    sentCompleted = false;
+    standbyClosed = true;
+  }
   bannerTone = 'error';
   bannerMessage = `${ERROR_MESSAGES[error]} (${error})`;
   render();

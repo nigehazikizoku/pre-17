@@ -80,8 +80,11 @@ export function createApp(deps: AppDependencies): AppController {
   let isProcessingTap = false;
   let exchangeSendDone = false;
   let exchangeReceiveDone = false;
+  /** キャンセル・切断・再待機と非同期処理の競合を防ぐ世代トークン */
+  let standbyToken = 0;
 
   function resetInternalState(): void {
+    standbyToken += 1;
     pendingRole = null;
     currentRole = null;
     pendingPayload = null;
@@ -89,6 +92,12 @@ export function createApp(deps: AppDependencies): AppController {
     isProcessingTap = false;
     exchangeSendDone = false;
     exchangeReceiveDone = false;
+  }
+
+  function cleanupStandby(): void {
+    sensor.stopTapDetection();
+    net.leaveStandby();
+    resetInternalState();
   }
 
   function handleDisconnect(): void {
@@ -113,10 +122,15 @@ export function createApp(deps: AppDependencies): AppController {
       return;
     }
 
-    pendingRole = null;
+    cleanupStandby();
+    const token = standbyToken;
     currentRole = 'receiver';
     pendingPayload = null;
+
     const standbyResult = await net.enterStandby('receiver', handleReceive, handleDisconnect);
+    if (token !== standbyToken) {
+      return;
+    }
     if (!standbyResult.ok) {
       resetInternalState();
       ui.showError(standbyResult.error);
@@ -130,28 +144,40 @@ export function createApp(deps: AppDependencies): AppController {
   }
 
   async function onRequestSensorPermission(): Promise<boolean> {
-    const granted = await sensor.requestSensorPermission();
-    if (!granted) {
-      ui.showError('PERMISSION_DENIED');
-    }
-    return granted;
+    // ボタンタップ接続ではセンサー許可エラー（PERMISSION_DENIED）を発生させない
+    return sensor.requestSensorPermission();
   }
 
   async function onSelectItems(itemIds: string[], templateIds?: string[]): Promise<void> {
     const resolvedItems = store.resolveItems(itemIds, templateIds);
-    const payload = buildPayload(resolvedItems);
-    if (payload.items.length === 0) {
-      ui.showError('INVALID_LINK');
+    const rawPayload = buildPayload(resolvedItems);
+    const validated = link.sanitizePayload(rawPayload);
+    if (!validated.ok) {
+      ui.showError(validated.error);
       return;
     }
 
+    const payload: SharePayload = {
+      version: 1,
+      items: validated.data.map(({ type, label, value }) => ({
+        type,
+        label,
+        value,
+      })),
+    };
+
     const targetRole: Role = pendingRole === 'sender' ? 'sender' : 'exchange';
+    cleanupStandby();
+    const token = standbyToken;
     currentRole = targetRole;
     pendingPayload = payload;
     exchangeSendDone = false;
     exchangeReceiveDone = false;
 
     const standbyResult = await net.enterStandby(targetRole, handleReceive, handleDisconnect);
+    if (token !== standbyToken) {
+      return;
+    }
     if (!standbyResult.ok) {
       resetInternalState();
       ui.showError(standbyResult.error);
@@ -169,12 +195,17 @@ export function createApp(deps: AppDependencies): AppController {
   }
 
   async function handleTap(event: TapEvent): Promise<void> {
-    if (isProcessingTap) {
+    if (isProcessingTap || currentRole === null) {
       return;
     }
+
+    const token = standbyToken;
     isProcessingTap = true;
 
     const matchResult = await net.notifyTapAndMatch(event);
+    if (token !== standbyToken) {
+      return;
+    }
     if (!matchResult.ok) {
       isProcessingTap = false;
       ui.showError(matchResult.error);
@@ -183,44 +214,51 @@ export function createApp(deps: AppDependencies): AppController {
 
     const session = matchResult.data;
     activeSession = session;
+    // マッチング成立後は役割を問わず再タップ受付を停止し、二重実行を防ぐ
+    sensor.stopTapDetection();
 
     if (session.role === 'exchange' || session.role === 'sender') {
       const payloadToSend = pendingPayload;
       if (!payloadToSend) {
-        isProcessingTap = false;
+        cleanupStandby();
         ui.showError('SEND_FAILED');
         return;
       }
 
-      sensor.stopTapDetection();
+      const validatedPayload = link.sanitizePayload(payloadToSend);
+      if (!validatedPayload.ok) {
+        cleanupStandby();
+        ui.showError(validatedPayload.error);
+        return;
+      }
+
+      const sendResult = await net.sendPayload(session, payloadToSend);
+      // 以下、既存実装そのまま
+      if (token !== standbyToken) {
+        return;
+      }
+      isProcessingTap = false;
+
+      if (!sendResult.ok) {
+        cleanupStandby();
+        ui.showError(sendResult.error);
+        return;
+      }
+
+      // 送信成功後にのみ完了演出を表示（相互交換で先に受信画面へ遷移済みなら上書きしない）
       if (!exchangeReceiveDone) {
         ui.playSendAnimation();
       }
 
-      const sendResult = await net.sendPayload(session, payloadToSend);
-      isProcessingTap = false;
-
-      if (!sendResult.ok) {
-        ui.showError(sendResult.error);
-        if (session.role === 'exchange') {
-          net.leaveStandby();
-          resetInternalState();
-        }
-        return;
-      }
-
       if (session.role === 'sender') {
-        // 片方向送信完了後は待機状態を片付ける
-        net.leaveStandby();
-        resetInternalState();
+        cleanupStandby();
         return;
       }
 
-      // 相互交換：自分の送信完了を記録し、相手からの受信も完了していれば片付ける
+      // 相互交換：送信完了を記録し、相手からの受信も完了していれば待機を終了する
       exchangeSendDone = true;
       if (exchangeReceiveDone) {
-        net.leaveStandby();
-        resetInternalState();
+        cleanupStandby();
       }
       return;
     }
@@ -230,29 +268,23 @@ export function createApp(deps: AppDependencies): AppController {
   }
 
   function handleReceive(raw: unknown): void {
+    if (currentRole === null) {
+      return;
+    }
+
     sensor.stopTapDetection();
 
     const sanitizedResult = link.sanitizePayload(raw);
     if (!sanitizedResult.ok) {
+      cleanupStandby();
       ui.showError(sanitizedResult.error);
-      if (currentRole !== 'exchange' || exchangeSendDone) {
-        net.leaveStandby();
-        resetInternalState();
-      } else {
-        exchangeReceiveDone = true;
-      }
       return;
     }
 
     const historyResult = store.addHistory(sanitizedResult.data);
     if (!historyResult.ok) {
+      cleanupStandby();
       ui.showError(historyResult.error);
-      if (currentRole !== 'exchange' || exchangeSendDone) {
-        net.leaveStandby();
-        resetInternalState();
-      } else {
-        exchangeReceiveDone = true;
-      }
       return;
     }
 
@@ -265,9 +297,9 @@ export function createApp(deps: AppDependencies): AppController {
       return;
     }
 
-    net.leaveStandby();
-    resetInternalState();
+    cleanupStandby();
   }
+      
 
   function onOpenLink(safeLink: SafeLink): void {
     const confirmed = ui.confirmOpenLink(safeLink);
@@ -280,9 +312,7 @@ export function createApp(deps: AppDependencies): AppController {
   }
 
   function onCancel(): void {
-    sensor.stopTapDetection();
-    net.leaveStandby();
-    resetInternalState();
+    cleanupStandby();
     ui.showHome();
   }
 

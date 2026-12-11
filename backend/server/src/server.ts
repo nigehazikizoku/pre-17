@@ -224,10 +224,20 @@ function validateSharePayload(payload: unknown): payload is SharePayload {
   if (!payload || typeof payload !== 'object') {
     return false;
   }
-  const byteSize = Buffer.byteLength(JSON.stringify(payload), 'utf8');
+  let serialized: string;
+  try {
+    serialized = JSON.stringify(payload);
+  } catch {
+    return false;
+  }
+  if (typeof serialized !== 'string') {
+    return false;
+  }
+  const byteSize = Buffer.byteLength(serialized, 'utf8');
   if (byteSize > MAX_PAYLOAD_BYTES) {
     return false;
   }
+  // 以下、既存実装そのまま
 
   const candidate = payload as Record<string, unknown>;
   if (candidate.version !== 1 || !Array.isArray(candidate.items)) {
@@ -514,6 +524,7 @@ export function createRelayServer(config: RelayServerConfig): RelayServer {
 
     if (!validateSharePayload(payload)) {
       logSafeEvent('payload_rejected', { reason: 'invalid_link_or_schema' });
+      activeSessions.delete(sessionId);
       return { ok: false, error: 'INVALID_LINK' };
     }
 

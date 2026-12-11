@@ -19,6 +19,8 @@ const ALLOWED_ITEM_TYPES = new Set<ContactItem['type']>(['sns', 'phone', 'email'
 const MAX_URL_LENGTH = 2048;
 const MAX_LABEL_LENGTH = 64;
 const MAX_ITEMS = 20;
+const MAX_PAYLOAD_BYTES = 8 * 1024;
+
 
 const SNS_BASE_URLS: Record<string, string> = {
   x: 'https://x.com/',
@@ -30,6 +32,21 @@ const SNS_BASE_URLS: Record<string, string> = {
   linkedin: 'https://www.linkedin.com/in/',
   line: 'https://line.me/ti/p/',
 };
+
+function getJsonByteLength(value: unknown): number | null {
+  try {
+    const serialized = JSON.stringify(value);
+    if (typeof serialized !== 'string') {
+      return null;
+    }
+    if (typeof TextEncoder !== 'undefined') {
+      return new TextEncoder().encode(serialized).length;
+    }
+    return serialized.length;
+  } catch {
+    return null;
+  }
+}
 
 function hasControlChars(str: string): boolean {
   for (let i = 0; i < str.length; i += 1) {
@@ -137,6 +154,11 @@ export function validateLink(value: string): Result<string> {
 
 export function sanitizePayload(raw: unknown): Result<SafeLink[]> {
   if (!raw || typeof raw !== 'object') {
+    return { ok: false, error: 'INVALID_LINK' };
+  }
+
+  const byteSize = getJsonByteLength(raw);
+  if (byteSize === null || byteSize > MAX_PAYLOAD_BYTES) {
     return { ok: false, error: 'INVALID_LINK' };
   }
 

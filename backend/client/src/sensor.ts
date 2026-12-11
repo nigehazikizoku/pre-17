@@ -1,13 +1,11 @@
 /**
- * @fileoverview 加速度センサー接触検知モジュールの本実装。
+ * @fileoverview ボタンタップ契機の接触イベント発火モジュール。
  *
  * 【責務】
- * - `requestSensorPermission`: iOS Safari（`DeviceMotionEvent.requestPermission()`）対応。
- *   送信側・受信側の両方で待機画面から呼び出される。拒否時は `false` を返す。
- * - `startTapDetection`: `devicemotion` リスナーを登録し、衝撃閾値＋クールダウン判定で
- *   `TapEvent({ timestamp, geo? })` を発火する。
- * - `stopTapDetection`: リスナーを確実に解除し二重発火を防ぐ。
- * - `triggerManualTap`: PC ブラウザや HTTP 環境でも本物の WebSocket 照合を試せる手動タップ補助。
+ * - `requestSensorPermission`: ボタンタップ接続への移行に伴い常に `true` を返す（契約互換用）。
+ * - `startTapDetection`: 待機中のタップコールバックを登録し、可能であれば位置情報を事前取得する。
+ * - `stopTapDetection`: コールバックを解除し、待機終了後の誤発火を防ぐ。
+ * - `triggerManualTap`: 接続ボタン押下時にクールダウン判定のうえ `TapEvent({ timestamp, geo? })` を発火する。
  *
  * 【疎結合ルール】
  * - 他モジュール（`link` / `store` / `net` / `app` / `ui`）を一切 import しない。
@@ -16,31 +14,11 @@
 import type { TapEvent } from '../../shared/types';
 import type { SensorModule } from './contracts';
 
-// ============================================================================
-// 【センサー感度の調整メモ】
-// - 端末を軽く当てても反応しにくい場合（特に iPad など重い端末）は、
-//   下の `LINEAR_ACCEL_THRESHOLD` と `GRAVITY_DELTA_THRESHOLD` の数値を下げてください。
-//   （目安：標準スマホ=8〜11 / 軽めのコツン・iPad対応=5〜7 / 誤爆が多い場合は上げる）
-// - `LINEAR_ACCEL_THRESHOLD`: 重力除去済み加速度（`e.acceleration`）が取れる端末で優先使用
-// - `GRAVITY_DELTA_THRESHOLD`: 重力込み加速度（`e.accelerationIncludingGravity`）の差分判定
-// - `TAP_COOLDOWN_MS`: 1回のコツンで二重送信しないための待ち時間（ミリ秒）
-// ============================================================================
-
-/** 線形加速度（重力除去済み）の接触検知閾値（m/s²） */
-const LINEAR_ACCEL_THRESHOLD = 11;
-/** 重力込み加速度の差分（ハイパス）接触検知閾値（m/s²） */
-const GRAVITY_DELTA_THRESHOLD = 13;
-/** 連続発火を防ぐクールダウン時間（ミリ秒） */
-const TAP_COOLDOWN_MS = 700;
-
-interface DeviceMotionEventWithPermission {
-  requestPermission?: () => Promise<'granted' | 'denied'>;
-}
+/** ボタン連打による連続発火を防ぐクールダウン時間（ミリ秒） */
+const TAP_COOLDOWN_MS = 500;
 
 let activeCallback: ((event: TapEvent) => void) | null = null;
-let motionListener: ((event: DeviceMotionEvent) => void) | null = null;
 let lastTapAtMs = 0;
-let prevGravityVec: { x: number; y: number; z: number } | null = null;
 let cachedGeo: TapEvent['geo'] | undefined;
 
 function refreshGeoNonBlocking(): void {
@@ -71,7 +49,26 @@ function buildTapEvent(): TapEvent {
     : { timestamp: Date.now() };
 }
 
-function emitTapIfReady(): boolean {
+export async function requestSensorPermission(): Promise<boolean> {
+  // ボタンタップ接続では加速度センサーの明示的許可は不要
+  return true;
+}
+
+export function startTapDetection(onTap: (event: TapEvent) => void): void {
+  stopTapDetection();
+  activeCallback = onTap;
+  lastTapAtMs = 0;
+  refreshGeoNonBlocking();
+}
+
+export function stopTapDetection(): void {
+  activeCallback = null;
+}
+
+/**
+ * 待機画面の接続ボタン押下時に呼び出し、接触（マッチング要求）イベントを発火する。
+ */
+export function triggerManualTap(): boolean {
   if (!activeCallback) {
     return false;
   }
@@ -83,94 +80,6 @@ function emitTapIfReady(): boolean {
   const cb = activeCallback;
   cb(buildTapEvent());
   return true;
-}
-
-export async function requestSensorPermission(): Promise<boolean> {
-  if (typeof window === 'undefined' || typeof DeviceMotionEvent === 'undefined') {
-    return true;
-  }
-
-  const dme = DeviceMotionEvent as unknown as DeviceMotionEventWithPermission;
-  if (typeof dme.requestPermission === 'function') {
-    try {
-      const state = await dme.requestPermission();
-      return state === 'granted';
-    } catch {
-      return false;
-    }
-  }
-
-  // Android Chrome / PC ブラウザ等は明示的パーミッション不要
-  return true;
-}
-
-export function startTapDetection(onTap: (event: TapEvent) => void): void {
-  stopTapDetection();
-  activeCallback = onTap;
-  prevGravityVec = null;
-  refreshGeoNonBlocking();
-
-  if (typeof window === 'undefined') {
-    return;
-  }
-
-  motionListener = (e: DeviceMotionEvent) => {
-    const linear = e.acceleration;
-    if (
-      linear &&
-      typeof linear.x === 'number' &&
-      typeof linear.y === 'number' &&
-      typeof linear.z === 'number'
-    ) {
-      const mag = Math.hypot(linear.x, linear.y, linear.z);
-      if (mag >= LINEAR_ACCEL_THRESHOLD) {
-        emitTapIfReady();
-        return;
-      }
-    }
-
-    const withG = e.accelerationIncludingGravity;
-    if (
-      withG &&
-      typeof withG.x === 'number' &&
-      typeof withG.y === 'number' &&
-      typeof withG.z === 'number'
-    ) {
-      if (prevGravityVec) {
-        const delta = Math.hypot(
-          withG.x - prevGravityVec.x,
-          withG.y - prevGravityVec.y,
-          withG.z - prevGravityVec.z,
-        );
-        if (delta >= GRAVITY_DELTA_THRESHOLD) {
-          emitTapIfReady();
-        }
-      }
-      prevGravityVec = { x: withG.x, y: withG.y, z: withG.z };
-    }
-  };
-
-  window.addEventListener('devicemotion', motionListener, { passive: true });
-}
-
-export function stopTapDetection(): void {
-  if (typeof window !== 'undefined' && motionListener) {
-    window.removeEventListener('devicemotion', motionListener);
-  }
-  motionListener = null;
-  activeCallback = null;
-  prevGravityVec = null;
-}
-
-/**
- * PC ブラウザや加速度センサー未対応環境でのβテスト用：手動で接触イベントを発火する。
- */
-export function triggerManualTap(): boolean {
-  if (!activeCallback) {
-    return false;
-  }
-  lastTapAtMs = 0;
-  return emitTapIfReady();
 }
 
 export const sensorReal: Partial<SensorModule> = {
