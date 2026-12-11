@@ -1,9 +1,10 @@
 /**
- * @fileoverview Bump Share 本番フロントエンド UI（v2 プロトタイプ完全移植＋バックエンド統合）。
+ * @fileoverview β-test フロントエンド UI（v2 ばね物理・SVG 演出＋バックエンド統合）。
  *
  * 【責務】
- * - `ｖ２.html` の `Sp` ばね物理演算・`playClickTick`・`domHue`・扇形ダイヤル・下部ドーム展開・
+ * - `ｖ２.html` の `Sp` ばね物理演算・`playClickTick`・追加順パレットカラー・扇形ダイヤル・下部ドーム展開・
  *   SVG 状態遷移（`pull` / `link` / `waitSend` / `waitRecv` / `ok` / `confirm` / `fly` / `recv` / `fail` / `edit`）を再現する
+ * - 初回アクセス時の主要SNS選択オンボーディングおよび起動モード制御を提供する
  * - すべてのデータ操作・送受信・センサー許可は `bindHandlers(handlers)` 経由でバックエンドへ委譲する
  *
  * 【疎結合ルール（厳守）】
@@ -71,6 +72,7 @@ interface ActiveTransferContext {
   title: string;
   items: ContactItem[];
   isReceiveOnly: boolean;
+  origin: 'pull' | 'dome';
 }
 
 interface PullDragState {
@@ -102,6 +104,16 @@ interface EditContext {
   forceNewCard?: boolean;
 }
 
+interface OnboardingSnsPreset {
+  key: string;
+  displayName: string;
+  itemLabel: string;
+  subLabel: string;
+  type: ContactItem['type'];
+  service?: string;
+  defaultUrl: string;
+}
+
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const GX = 180;
 const GY = 380;
@@ -111,7 +123,82 @@ const REST = 700;
 const MH = 470;
 const EMPTY_HUE = 255;
 
-const FALLBACK_HUES = [215, 150, 35, 330, 270, 190, 10, 110];
+const ONBOARDED_KEY = 'bump_share:onboarded:v1';
+const CARD_HUE_PALETTE = [215, 150, 35, 330] as const;
+
+const ONBOARDING_SNS_PRESETS: readonly OnboardingSnsPreset[] = [
+  {
+    key: 'x',
+    displayName: 'X (Twitter)',
+    itemLabel: 'X',
+    subLabel: 'x.com',
+    type: 'sns',
+    service: 'x',
+    defaultUrl: 'https://x.com/',
+  },
+  {
+    key: 'instagram',
+    displayName: 'Instagram',
+    itemLabel: 'Instagram',
+    subLabel: 'instagram.com',
+    type: 'sns',
+    service: 'instagram',
+    defaultUrl: 'https://www.instagram.com/',
+  },
+  {
+    key: 'line',
+    displayName: 'LINE',
+    itemLabel: 'LINE',
+    subLabel: 'line.me',
+    type: 'sns',
+    service: 'line',
+    defaultUrl: 'https://line.me/',
+  },
+  {
+    key: 'github',
+    displayName: 'GitHub',
+    itemLabel: 'GitHub',
+    subLabel: 'github.com',
+    type: 'sns',
+    service: 'github',
+    defaultUrl: 'https://github.com/',
+  },
+  {
+    key: 'tiktok',
+    displayName: 'TikTok',
+    itemLabel: 'TikTok',
+    subLabel: 'tiktok.com',
+    type: 'sns',
+    service: 'tiktok',
+    defaultUrl: 'https://www.tiktok.com/',
+  },
+  {
+    key: 'youtube',
+    displayName: 'YouTube',
+    itemLabel: 'YouTube',
+    subLabel: 'youtube.com',
+    type: 'sns',
+    service: 'youtube',
+    defaultUrl: 'https://www.youtube.com/',
+  },
+  {
+    key: 'bereal',
+    displayName: 'BeReal',
+    itemLabel: 'BeReal',
+    subLabel: 'bere.al',
+    type: 'sns',
+    defaultUrl: 'https://bere.al/',
+  },
+  {
+    key: 'web',
+    displayName: 'Webサイト',
+    itemLabel: 'Webサイト',
+    subLabel: 'ポートフォリオ等',
+    type: 'url',
+    defaultUrl: 'https://example.com/',
+  },
+];
+
 const VERIFY_EMOJIS = [
   '🦊', '🐳', '🦉', '🦄', '🐙', '🐝', '🦋', '🐢',
   '🌸', '🍀', '🌙', '⚡', '🔥', '💎', '🎈', '🎸',
@@ -139,16 +226,73 @@ function hostOf(u: string): string {
   return (m ?? '').toLowerCase();
 }
 
-function domHue(u: string, fallback: number): number {
-  const h = hostOf(u);
-  if (h.length < 3 || h.indexOf('.') < 0) {
-    return fallback;
+function hueForOrderIndex(index: number): number {
+  const len = CARD_HUE_PALETTE.length;
+  const safeIndex = ((index % len) + len) % len;
+  return CARD_HUE_PALETTE[safeIndex] ?? 215;
+}
+
+function resolvePackageHues(
+  resolvedItems: ContactItem[],
+  fallbackIdx: number,
+  itemHueById: Map<string, number>,
+  prevHues: [number, number] | null,
+): [number, number] {
+  let colorA: number;
+  let colorB: number;
+
+  if (resolvedItems.length === 0) {
+    colorA = hueForOrderIndex(fallbackIdx);
+    colorB = (colorA + 45) % 360;
+  } else if (resolvedItems.length === 1) {
+    colorA = itemHueById.get(resolvedItems[0]!.id) ?? hueForOrderIndex(fallbackIdx);
+    colorB = (colorA + 45) % 360;
+  } else {
+    colorA = itemHueById.get(resolvedItems[0]!.id) ?? hueForOrderIndex(0);
+    let secondHue: number | null = null;
+    for (let i = 1; i < resolvedItems.length; i += 1) {
+      const candidate = itemHueById.get(resolvedItems[i]!.id);
+      if (candidate !== undefined && candidate !== colorA) {
+        secondHue = candidate;
+        break;
+      }
+    }
+    colorB = secondHue ?? (colorA + 45) % 360;
   }
-  let v = 0;
-  for (let i = 0; i < h.length; i += 1) {
-    v = (v * 31 + h.charCodeAt(i)) % 360;
+
+  let topHue = colorA;
+  let bottomHue = colorB;
+
+  if (prevHues !== null) {
+    const [prevTop, prevBottom] = prevHues;
+    if (topHue === prevTop || bottomHue === prevBottom) {
+      topHue = colorB;
+      bottomHue = colorA;
+    }
   }
-  return v;
+
+  return [topHue, bottomHue];
+}
+
+function isOnboarded(): boolean {
+  try {
+    if (typeof localStorage === 'undefined') {
+      return true;
+    }
+    return localStorage.getItem(ONBOARDED_KEY) === '1';
+  } catch {
+    return true;
+  }
+}
+
+function markOnboarded(): void {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(ONBOARDED_KEY, '1');
+    }
+  } catch {
+    // ignore storage restriction
+  }
 }
 
 function deriveVerificationBadge(sessionId: string): { emoji: string; code: string } {
@@ -402,8 +546,9 @@ let currentReceivedLinks: SafeLink[] = [];
 
 let activeTransfer: ActiveTransferContext | null = null;
 let matchedSession: Session | null = null;
-let sensorGranted = false;
 let closeEditorAfterSave = false;
+let isBulkSavingOnboarding = false;
+let onboardingSaveError: ErrorCode | null = null;
 let themeOverride: 'system' | 'light' | 'dark' = 'system';
 
 /**
@@ -473,14 +618,17 @@ let edPkgErrEl!: HTMLDivElement;
 
 let waitOverlayEl!: HTMLDivElement;
 let waitTopHintEl!: HTMLDivElement;
-let waitSensorBtnEl!: HTMLButtonElement;
-let waitManualBtnEl!: HTMLButtonElement;
 let confirmOverlayEl!: HTMLDivElement;
 let cfVerifyEl!: HTMLDivElement;
 let cfCardEl!: HTMLDivElement;
 let flyOverlayEl!: HTMLDivElement;
 let recvOverlayEl!: HTMLDivElement;
 let recvListEl!: HTMLDivElement;
+let onboardOverlayEl!: HTMLDivElement;
+let onboardGridEl!: HTMLDivElement;
+let onboardStatusEl!: HTMLDivElement;
+let onboardErrEl!: HTMLDivElement;
+let onboardStartBtn!: HTMLButtonElement;
 let phoneToastEl!: HTMLDivElement;
 
 // SVG refs
@@ -523,6 +671,9 @@ let curStep: FlowStepName = 'home';
 let busy = false;
 let stepTimer: ReturnType<typeof setTimeout> | null = null;
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
+let deferredHueTimer: ReturnType<typeof setTimeout> | null = null;
+let recvCardsTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingRecvReveal = false;
 
 // Dial state
 const modes: [ModeConfig, ModeConfig] = [
@@ -546,10 +697,12 @@ const modes: [ModeConfig, ModeConfig] = [
   },
 ];
 
-let currentModeIndex = 0;
+let currentModeIndex = 1;
 let currentPos = 0;
 let cardElements: HTMLDivElement[] = [];
 let isTransitioning = false;
+let onboardingOpen = false;
+let onboardSelectedKeys: string[] = [];
 let isDragging = false;
 let startX = 0;
 let startY = 0;
@@ -723,11 +876,12 @@ function applyThemeMode(): void {
 
 function buildModeEntries(): void {
   const byId = new Map(currentItems.map((it) => [it.id, it]));
+  const itemHueById = new Map<string, number>();
 
-  // Mode 0: Single links (narrow bars)
+  // Mode 0: Single links (narrow bars) — 追加順パレット [215, 150, 35, 330] 循環
   const singleEntries: DialItemEntry[] = currentItems.map((item, idx) => {
-    const fallback = FALLBACK_HUES[idx % FALLBACK_HUES.length] ?? 215;
-    const hue = domHue(item.value, fallback);
+    const hue = hueForOrderIndex(idx);
+    itemHueById.set(item.id, hue);
     return {
       kind: 'single',
       id: item.id,
@@ -746,7 +900,7 @@ function buildModeEntries(): void {
     id: '__plus_single__',
     label: '+',
     title: 'リンクを追加 / 受信のみ',
-    subtitle: 'タップで作成 ・ 上に引いて受信のみ',
+    subtitle: 'タップで追加 ・ ↓で履歴 ・ ↑で空送信',
     hue: null,
     innerHues: null,
     itemIds: [],
@@ -754,17 +908,14 @@ function buildModeEntries(): void {
   });
   modes[0].items = singleEntries;
 
-  // Mode 1: Packages / Presets (wide bars)
+  // Mode 1: Packages / Presets (wide bars) — 内包リンク色から2色決定＋直前パッケージと色被り時は上下反転
+  let prevPkgHues: [number, number] | null = null;
   const pkgEntries: DialItemEntry[] = currentTemplates.map((tpl, idx) => {
     const resolved = tpl.itemIds
       .map((id) => byId.get(id))
       .filter((it): it is ContactItem => Boolean(it));
-    const h0 = resolved[0]
-      ? domHue(resolved[0].value, FALLBACK_HUES[idx % FALLBACK_HUES.length] ?? 215)
-      : FALLBACK_HUES[idx % FALLBACK_HUES.length] ?? 215;
-    const h1 = resolved[1]
-      ? domHue(resolved[1].value, (h0 + 55) % 360)
-      : (h0 + 42) % 360;
+    const [topHue, bottomHue] = resolvePackageHues(resolved, idx, itemHueById, prevPkgHues);
+    prevPkgHues = [topHue, bottomHue];
     const shortLabel = tpl.name.length <= 5 ? tpl.name : `P${idx + 1}`;
     return {
       kind: 'package',
@@ -772,25 +923,43 @@ function buildModeEntries(): void {
       label: shortLabel,
       title: tpl.name,
       subtitle: `${resolved.length}件のリンクを一括送信`,
-      hue: h0,
-      innerHues: [h0, h1],
+      hue: topHue,
+      innerHues: [topHue, bottomHue],
       itemIds: resolved.map((i) => i.id),
       items: resolved,
       template: tpl,
     };
   });
+  if (pkgEntries.length === 0 && currentItems.length > 0) {
+    const [topHue, bottomHue] = resolvePackageHues(currentItems, 0, itemHueById, null);
+    pkgEntries.push({
+      kind: 'package',
+      id: '__all_pkg__',
+      label: 'すべて',
+      title: 'すべてのリンク',
+      subtitle: `${currentItems.length}件のリンクを一括送信`,
+      hue: topHue,
+      innerHues: [topHue, bottomHue],
+      itemIds: currentItems.map((i) => i.id),
+      items: [...currentItems],
+    });
+  }
   pkgEntries.push({
     kind: 'plus',
     id: '__plus_pkg__',
     label: '+',
     title: 'パッケージ作成 / 受信のみ',
-    subtitle: 'タップで作成 ・ 上に引いて受信のみ',
+    subtitle: 'タップで作成 ・ ↓で履歴 ・ ↑で空送信',
     hue: null,
     innerHues: null,
     itemIds: [],
     items: [],
   });
   modes[1].items = pkgEntries;
+}
+
+function syncPageDots(): void {
+  pageDotEls.forEach((dot, i) => dot.classList.toggle('active', i === currentModeIndex));
 }
 
 function wrapSlot(offset: number, total: number): number {
@@ -843,17 +1012,22 @@ function refreshInfo(force = false): void {
 }
 
 function updSel(force = false): void {
+  if (deferredHueTimer !== null) {
+    clearTimeout(deferredHueTimer);
+    deferredHueTimer = null;
+  }
   const entry = currentEntry();
   const h = entry.hue === null ? EMPTY_HUE : entry.hue;
   refreshInfo(force);
   if (h !== HH || force) {
     setHue(h);
   }
-  const key = `${currentModeIndex}:${selIdx()}:${entry.id}:${h}`;
+  const inn = entry.innerHues;
+  const innKey = inn ? `${inn[0]},${inn[1]}` : '';
+  const key = `${currentModeIndex}:${selIdx()}:${entry.id}:${h}:${innKey}`;
   if (key !== pairKey || force) {
     pairKey = key;
-    const inn = entry.innerHues;
-    phoneEl.style.setProperty('--sel-a', 'var(--sel)');
+    phoneEl.style.setProperty('--sel-a', inn ? `hsl(${inn[0]} 72% var(--ringL))` : 'var(--sel)');
     phoneEl.style.setProperty('--sel-b', inn ? `hsl(${inn[1]} 72% var(--ringL))` : 'var(--sel)');
   }
 }
@@ -863,18 +1037,18 @@ function buildWheelCards(mi: number): void {
   const mode = modes[mi]!;
   cardElements = mode.items.map((item, i) => {
     const card = document.createElement('div');
-    const isPlus = item.kind === 'plus';
-    card.className = `card-item${mode.cardClass ? ` ${mode.cardClass}` : ''}${isPlus ? ' plus-card' : ''}`;
+    card.className = `card-item${mode.cardClass ? ` ${mode.cardClass}` : ''}`;
     card.dataset.i = String(i);
     card.textContent = item.label;
-    if (!isPlus) {
-      const h = item.hue ?? 215;
-      const inn = item.innerHues;
-      card.style.background = inn
-        ? `linear-gradient(180deg,hsl(${inn[0]} 72% var(--ringL)),hsl(${inn[1]} 72% var(--ringL)))`
-        : `hsl(${h} 70% var(--ringL))`;
-      card.style.color = 'var(--p-onpr)';
-    }
+    const h = item.hue;
+    const inn = item.innerHues;
+    card.style.background =
+      h === null
+        ? 'var(--p-ol)'
+        : inn
+          ? `linear-gradient(180deg,hsl(${inn[0]} 72% var(--ringL)),hsl(${inn[1]} 72% var(--ringL)))`
+          : `hsl(${h} 70% var(--ringL))`;
+    card.style.color = h === null ? 'var(--p-on)' : 'var(--p-onpr)';
     dialWheelEl.appendChild(card);
     return card;
   });
@@ -1005,7 +1179,7 @@ function drawDn(): void {
 }
 
 function isHomeInteractive(): boolean {
-  return curStep === 'home' && !busy && !menuOpen;
+  return curStep === 'home' && !busy && !menuOpen && !onboardingOpen;
 }
 
 function pkgMode(): boolean {
@@ -1272,6 +1446,172 @@ function renderHistoryMenu(): void {
 }
 
 /* ==========================================================================
+   First-Launch SNS Onboarding Overlay
+   ========================================================================== */
+
+function renderOnboardingChoices(): void {
+  if (!mounted) {
+    return;
+  }
+  onboardGridEl.innerHTML = '';
+  ONBOARDING_SNS_PRESETS.forEach((preset) => {
+    const selOrder = onboardSelectedKeys.indexOf(preset.key);
+    const isSelected = selOrder >= 0;
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `onb-chip${isSelected ? ' selected' : ''}`;
+    btn.setAttribute('aria-pressed', String(isSelected));
+    if (isSelected) {
+      btn.style.setProperty('--ch', String(hueForOrderIndex(selOrder)));
+    }
+
+    const head = document.createElement('div');
+    head.className = 'onb-chip-head';
+    const nameEl = document.createElement('span');
+    nameEl.className = 'onb-chip-name';
+    nameEl.textContent = preset.displayName;
+
+    const badge = document.createElement('span');
+    badge.className = 'onb-chip-badge';
+    badge.textContent = isSelected ? String(selOrder + 1) : '';
+    head.append(nameEl, badge);
+
+    const sub = document.createElement('div');
+    sub.className = 'onb-chip-sub';
+    sub.textContent = preset.subLabel;
+
+    btn.append(head, sub);
+    btn.addEventListener('click', () => {
+      onboardErrEl.textContent = '';
+      onboardErrEl.classList.remove('on');
+      const existingIdx = onboardSelectedKeys.indexOf(preset.key);
+      if (existingIdx >= 0) {
+        onboardSelectedKeys.splice(existingIdx, 1);
+      } else {
+        onboardSelectedKeys.push(preset.key);
+      }
+      playClickTick(existingIdx >= 0 ? 820 : 1160);
+      renderOnboardingChoices();
+    });
+    onboardGridEl.appendChild(btn);
+  });
+
+  const count = onboardSelectedKeys.length;
+  const ready = count >= 2;
+  onboardStartBtn.disabled = !ready;
+  onboardStartBtn.setAttribute('aria-disabled', String(!ready));
+  if (count === 0) {
+    onboardStatusEl.textContent = '2つ以上選択してください';
+  } else if (count === 1) {
+    onboardStatusEl.textContent = 'あと1つ以上選択してください（現在 1 件）';
+  } else {
+    onboardStatusEl.textContent = `${count}件選択中 — 「マイSNS」を作成します`;
+  }
+}
+
+function openOnboarding(): void {
+  if (!mounted) {
+    return;
+  }
+  onboardingOpen = true;
+  onboardSelectedKeys = [];
+  onboardErrEl.textContent = '';
+  onboardErrEl.classList.remove('on');
+  renderOnboardingChoices();
+  onboardOverlayEl.classList.add('on');
+}
+
+function completeOnboarding(): void {
+  if (!boundHandlers) {
+    return;
+  }
+  if (onboardSelectedKeys.length < 2) {
+    onboardErrEl.textContent = '2つ以上選択してください。';
+    onboardErrEl.classList.add('on');
+    return;
+  }
+
+  const chosenPresets = onboardSelectedKeys
+    .map((key) => ONBOARDING_SNS_PRESETS.find((p) => p.key === key))
+    .filter((p): p is OnboardingSnsPreset => Boolean(p));
+  if (chosenPresets.length < 2) {
+    onboardErrEl.textContent = '2つ以上選択してください。';
+    onboardErrEl.classList.add('on');
+    return;
+  }
+
+  const now = Date.now();
+  const createdItemIds: string[] = [];
+  const tplId = `preset-init-${now}`;
+
+  // 初回サンプル項目（未編集のままのもの）のみクリーンアップして選択順に並べる
+  const untouchedSampleIds = currentItems
+    .filter(
+      (it) =>
+        (it.id === 'default-x' && it.value === 'https://x.com/example') ||
+        (it.id === 'default-web' && it.value === 'https://example.com'),
+    )
+    .map((it) => it.id);
+
+  onboardingSaveError = null;
+  isBulkSavingOnboarding = true;
+  try {
+    for (const sampleId of untouchedSampleIds) {
+      boundHandlers.onDeleteItem(sampleId);
+    }
+
+    chosenPresets.forEach((preset, idx) => {
+      const itemId = `onb-${preset.key}-${now}-${idx}`;
+      createdItemIds.push(itemId);
+      boundHandlers?.onSaveItem({
+        id: itemId,
+        type: preset.type,
+        ...(preset.service ? { service: preset.service } : {}),
+        label: preset.itemLabel,
+        value: preset.defaultUrl,
+      });
+    });
+
+    if (!onboardingSaveError) {
+      boundHandlers.onSaveTemplate({
+        id: tplId,
+        name: 'マイSNS',
+        itemIds: createdItemIds,
+      });
+    }
+  } finally {
+    isBulkSavingOnboarding = false;
+  }
+
+  if (onboardingSaveError) {
+    onboardErrEl.textContent = ERROR_MESSAGES[onboardingSaveError];
+    onboardErrEl.classList.add('on');
+    onboardingSaveError = null;
+    return;
+  }
+
+  markOnboarded();
+  onboardingOpen = false;
+  onboardOverlayEl.classList.remove('on');
+  playClickTick(1320);
+
+  // パッケージモードへ切り替え、作成した「マイSNS」を中央に配置
+  currentModeIndex = 1;
+  buildModeEntries();
+  const createdPkgIdx = modes[1].items.findIndex((entry) => entry.id === tplId);
+  modes[1].savedPos = createdPkgIdx >= 0 ? -createdPkgIdx : 0;
+  modes[0].savedPos = 0;
+  currentPos = clampPosForTotal(modes[1].savedPos, modes[1].items.length);
+  lastDetent = Math.round(currentPos);
+  syncPageDots();
+  buildWheelCards(currentModeIndex);
+  updSel(true);
+  resetHome(false);
+  showPhoneToast('「マイSNS」を作成しました！URLは単一リンクから編集できます', 3400);
+}
+
+/* ==========================================================================
    Edit Screens (`#ed-card` / `#ed-pkg`)
    ========================================================================== */
 
@@ -1279,15 +1619,12 @@ function setEditHue(h: number): void {
   editEl.style.setProperty('--eh', String(Math.round(h)));
 }
 
-function updateCardUrlColor(): void {
-  const base = currentEditTarget?.itemId
-    ? domHue(
-        currentItems.find((i) => i.id === currentEditTarget?.itemId)?.value ?? '',
-        215,
-      )
-    : 215;
-  const h = domHue(edUrlInput.value, base);
-  setEditHue(h);
+function hueForItemId(itemId: string | undefined): number {
+  if (!itemId) {
+    return hueForOrderIndex(currentItems.length);
+  }
+  const idx = currentItems.findIndex((i) => i.id === itemId);
+  return hueForOrderIndex(idx >= 0 ? idx : currentItems.length);
 }
 
 function updateCardInputPlaceholders(): void {
@@ -1316,7 +1653,7 @@ function renderPkgChecklist(): void {
   currentItems.forEach((item, idx) => {
     const row = document.createElement('label');
     row.className = 'ed-row';
-    const hue = domHue(item.value, FALLBACK_HUES[idx % FALLBACK_HUES.length] ?? 215);
+    const hue = hueForOrderIndex(idx);
     row.style.setProperty('--rh', String(hue));
 
     const cb = document.createElement('input');
@@ -1328,12 +1665,9 @@ function renderPkgChecklist(): void {
       } else {
         pkgSelectedIds.delete(item.id);
       }
-      // Update edit theme hue to first selected item
+      // Update edit theme hue to first selected item's order color
       const firstId = Array.from(pkgSelectedIds)[0];
-      const firstItem = currentItems.find((it) => it.id === firstId);
-      if (firstItem) {
-        setEditHue(domHue(firstItem.value, 215));
-      }
+      setEditHue(firstId ? hueForItemId(firstId) : hueForOrderIndex(0));
     });
 
     const tx = document.createElement('div');
@@ -1398,7 +1732,7 @@ function openEdit(ctx: EditContext): void {
     edUrlInput.value = item ? item.value : '';
     edCardDelBtn.style.display = item ? '' : 'none';
     updateCardInputPlaceholders();
-    updateCardUrlColor();
+    setEditHue(hueForItemId(item?.id));
   }
 
   transitionToStep('edit');
@@ -1457,6 +1791,10 @@ function waitTick(dt: number): boolean | void {
           W.om = 0;
           W.ang = 0;
           applyWait();
+          if (pendingRecvReveal && curStep === 'waitRecv') {
+            pendingRecvReveal = false;
+            transitionToStep('recv');
+          }
         };
         kickEngine();
       }
@@ -1642,15 +1980,15 @@ function onFlyLaunched(): void {
   vibratePattern([40, 25, 70]);
   const session = matchedSession;
   void boundHandlers?.onConfirmSend?.();
-  if (session?.role === 'exchange') {
-    // Wait for partner's payload unless already transitioned to recv
+  if (session?.role === 'exchange' || session?.role === 'receiver') {
+    // 相互交換または空送信（受信待ち）は、未着なら受信待機へ移行
     setTimeout(() => {
       if (curStep === 'fly') {
         transitionToStep('waitRecv');
       }
     }, 260);
   } else {
-    // One-way sender: show brief confirmation toast and return home
+    // 片方向送信完了
     showPhoneToast('連絡先を送信しました！', 2600);
     setTimeout(() => {
       if (curStep === 'fly') {
@@ -1683,6 +2021,18 @@ function startWater(): void {
     o.y = 860 + Math.random() * 260;
     o.vy = 0;
   });
+  sRecvRg.setAttribute('opacity', '1');
+  sRecvRgw.setAttribute('opacity', '0');
+  recvOverlayEl.classList.remove('cards-in');
+  if (recvCardsTimer !== null) {
+    clearTimeout(recvCardsTimer);
+  }
+  recvCardsTimer = setTimeout(() => {
+    recvCardsTimer = null;
+    if (curStep === 'recv') {
+      recvOverlayEl.classList.add('cards-in');
+    }
+  }, prefersReducedMotion() ? 0 : 850);
   addTicker(waterTick);
 }
 
@@ -1733,7 +2083,10 @@ function waterTick(dt: number, now: number): boolean | void {
   const gt = `translate(${GX} ${(FLOOR + 2.5 * Math.sin(now / 430)).toFixed(2)})`;
   sRecvRg.setAttribute('transform', gt);
   sRecvRgw.setAttribute('transform', gt);
-  sRecvRgw.setAttribute('opacity', clamp((FLOOR + 20 - lv) / 50, 0, 1).toFixed(2));
+  // 液体が「！」を覆いながらせり上がるにつれて色が抜け、空っぽの枠線「！」へ変わる
+  const drain = clamp((FLOOR + 30 - lv) / 90, 0, 1);
+  sRecvRg.setAttribute('opacity', (1 - drain).toFixed(2));
+  sRecvRgw.setAttribute('opacity', drain.toFixed(2));
 }
 
 function enterSvgScreen(id: ScreenId): void {
@@ -1763,26 +2116,21 @@ function enterSvgScreen(id: ScreenId): void {
    ========================================================================== */
 
 function updateWaitOverlay(): void {
-  const isWait = curStep === 'link' || curStep === 'waitSend' || curStep === 'waitRecv';
+  const isWait =
+    !pendingRecvReveal && (curStep === 'link' || curStep === 'waitSend' || curStep === 'waitRecv');
   waitOverlayEl.classList.toggle('on', isWait);
   if (!isWait) {
     return;
   }
   if (curStep === 'link') {
-    waitTopHintEl.textContent = '中央の丸をタップ（または端末をコツン）して相手を探す';
-    waitManualBtnEl.textContent = '中央タップ / 照合開始';
+    waitTopHintEl.textContent = '「！」を相手と同時にタップ';
   } else if (curStep === 'waitSend') {
-    waitTopHintEl.textContent = '相手を探しています…（同時タップ／端末接触）';
-    waitManualBtnEl.textContent = 'もう一度タップ照合';
+    waitTopHintEl.textContent = '相手を探しています…（もう一度タップで再照合）';
   } else {
-    waitTopHintEl.textContent =
-      matchedSession?.role === 'exchange'
-        ? '相手の送信を待っています…'
-        : '受信待機中… 相手と同時にタップ（またはコツン）';
-    waitManualBtnEl.textContent = '手動タップ（受信照合）';
+    waitTopHintEl.textContent = matchedSession
+      ? '相手の送信を待っています…'
+      : '「！」を相手と同時にタップ';
   }
-  waitManualBtnEl.style.display = matchedSession ? 'none' : '';
-  waitSensorBtnEl.style.display = sensorGranted || matchedSession ? 'none' : '';
 }
 
 function populateConfirmOverlay(): void {
@@ -1834,7 +2182,7 @@ function populateRecvOverlay(): void {
   currentReceivedLinks.forEach((link, idx) => {
     const card = document.createElement('div');
     card.className = 'recv-card';
-    const hue = domHue(link.value, FALLBACK_HUES[idx % FALLBACK_HUES.length] ?? 215);
+    const hue = hueForOrderIndex(idx);
 
     const dot = document.createElement('div');
     dot.className = 'recv-card-dot';
@@ -1932,10 +2280,34 @@ function finishStep(next: FlowStepName, prev: FlowStepName, failText?: string): 
   const scr = STEP_TO_SCREEN[next];
 
   if (next === 'home') {
+    pendingRecvReveal = false;
+    if (recvCardsTimer !== null) {
+      clearTimeout(recvCardsTimer);
+      recvCardsTimer = null;
+    }
+    recvOverlayEl.classList.remove('cards-in');
     activeTransfer = null;
     matchedSession = null;
     resetHome(prev !== 'edit');
-    updSel(true);
+    if (prev === 'recv') {
+      // #s-recv の 0.3s フェードアウト中に液体グラデーション(#lg)や --sel が変色しないよう、完了後に色相を戻す
+      const entry = currentEntry();
+      infTitleEl.textContent = entry.title;
+      infSubEl.textContent = entry.subtitle;
+      infoSp.set(0);
+      infoSp.go(1);
+      if (deferredHueTimer !== null) {
+        clearTimeout(deferredHueTimer);
+      }
+      deferredHueTimer = setTimeout(() => {
+        deferredHueTimer = null;
+        if (curStep === 'home') {
+          updSel(true);
+        }
+      }, 330);
+    } else {
+      updSel(true);
+    }
   } else if (next === 'link') {
     endPullVisual();
     enterLinkMode();
@@ -1974,14 +2346,15 @@ function triggerSendOrReceiveFromPull(entry: DialItemEntry): void {
     title: entry.title,
     items: entry.items,
     isReceiveOnly,
+    origin: 'pull',
   };
   matchedSession = null;
 
+  // ＋カード（空ファイル送信）も含め、引き上げ時は同じ「！」待機（link）へ遷移する
+  transitionToStep('link');
   if (isReceiveOnly) {
-    transitionToStep('waitRecv');
     void boundHandlers.onSelectRole('receiver');
   } else {
-    transitionToStep('link');
     void boundHandlers.onSelectItems(entry.itemIds);
   }
 }
@@ -2044,9 +2417,9 @@ function mountUi(): void {
   });
 
   root.innerHTML = `
-    <div class="phone" id="phone" aria-label="Bump Share">
+    <div class="phone" id="phone" aria-label="β-test">
       <div id="stage-root">
-        <svg id="svg" viewBox="0 0 360 800" role="img" aria-label="Bump Share 画面">
+        <svg id="svg" viewBox="0 0 360 800" role="img" aria-label="β-test 画面">
           <defs>
             <linearGradient id="sga" gradientUnits="userSpaceOnUse" x1="0" y1="-79" x2="0" y2="37">
               <stop offset="0" style="stop-color:var(--sel-a)"/>
@@ -2132,7 +2505,10 @@ function mountUi(): void {
               <path id="wc3" fill="none" stroke="#fff" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" opacity=".55"/>
               <g id="bub">${bubsMarkup}</g>
             </g>
-            <g id="rgw" opacity="0">${glyphMarkup('alert', 'f-onpr')}</g>
+            <g id="rgw" opacity="0">
+              <rect x="-14" y="-79" width="28" height="116" rx="6" fill="none" stroke="#ffffff" stroke-width="3.2"/>
+              <circle cx="0" cy="65" r="14" fill="none" stroke="#ffffff" stroke-width="3.2"/>
+            </g>
           </g>
           <g class="scr" id="s-fly">
             <g id="fh" class="s-sel" fill="none" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" opacity="0">
@@ -2148,8 +2524,8 @@ function mountUi(): void {
 
         <div id="home" class="on">
           <div class="page-dots" id="page-dots">
-            <span class="dot active" data-page="0" title="単一リンク"></span>
-            <span class="dot" data-page="1" title="パッケージ"></span>
+            <span class="dot" data-page="0" title="単一リンク"></span>
+            <span class="dot active" data-page="1" title="パッケージ"></span>
           </div>
           <div id="info">
             <div id="inf-t"></div>
@@ -2160,7 +2536,7 @@ function mountUi(): void {
           </div>
           <div class="bottom-circle" id="bottom-circle"></div>
           <div class="bottom-swipe-zone" id="bottom-swipe-zone">
-            <span class="dome-hint">タップ: 受信 ・ ↑: 履歴</span>
+            <span class="dome-hint">タップ / ↑: 履歴 ・ ↔: 切替</span>
           </div>
           <div id="pbar"><span id="plab"></span></div>
           <div id="pdot"></div>
@@ -2170,7 +2546,7 @@ function mountUi(): void {
             <div class="mn-acc">
               <div class="mn-av">!</div>
               <div>
-                <div class="mn-nm">Bump Share</div>
+                <div class="mn-nm">β-test</div>
                 <div class="mn-id">履歴・アプリ情報</div>
               </div>
               <button class="mn-theme-btn" id="mn-theme-btn" type="button">テーマ: 自動</button>
@@ -2207,7 +2583,7 @@ function mountUi(): void {
                 <option value="">その他 (URL直接入力)</option>
               </select>
               <input class="ed-field" id="ed-url" type="text" inputmode="url" placeholder="https://example.com" autocomplete="off" spellcheck="false"/>
-              <p class="ed-hint">URL のドメインに応じてカードのテーマカラーが自動で決まります。</p>
+              <p class="ed-hint">カードのテーマカラーは追加した順番（青→緑→オレンジ→ピンク）で自動的に決まります。</p>
             </div>
           </div>
           <div id="ed-pkg">
@@ -2227,10 +2603,6 @@ function mountUi(): void {
         <div class="svg-overlay" id="wait-overlay">
           <div class="wait-top-hint" id="wait-top-hint"></div>
           <div class="wait-bottom-actions">
-            <div class="wait-btn-row">
-              <button class="pill-action" id="wait-sensor-btn" type="button">📳 センサー許可（iOS用）</button>
-              <button class="pill-action primary" id="wait-manual-btn" type="button">手動タップ（テスト）</button>
-            </div>
             <button class="pill-action ghost" id="wait-cancel-btn" type="button">キャンセルして戻る</button>
           </div>
         </div>
@@ -2255,6 +2627,20 @@ function mountUi(): void {
           <div class="recv-list" id="recv-list"></div>
           <div class="recv-footer">
             <button class="recv-done-btn" id="recv-done-btn" type="button">ホームに戻る</button>
+          </div>
+        </div>
+
+        <div id="onboard-overlay" role="dialog" aria-modal="true" aria-labelledby="onb-title">
+          <div class="onb-header">
+            <div class="onb-kicker">BUMP SHARE</div>
+            <h2 class="onb-title" id="onb-title">よく使うSNSを選ぼう</h2>
+            <p class="onb-desc">2つ以上選ぶと、まとめて交換できる初期パッケージ「マイSNS」を自動で作成します。URLやIDは後からいつでも編集できます。</p>
+          </div>
+          <div class="onb-grid" id="onb-grid"></div>
+          <div class="onb-footer">
+            <div class="onb-status" id="onb-status">2つ以上選択してください</div>
+            <div class="onb-err" id="onb-err"></div>
+            <button class="onb-start-btn" id="onb-start-btn" type="button" disabled aria-disabled="true">はじめる（パッケージを作成）</button>
           </div>
         </div>
 
@@ -2300,14 +2686,17 @@ function mountUi(): void {
 
   waitOverlayEl = getById<HTMLDivElement>(root, 'wait-overlay');
   waitTopHintEl = getById<HTMLDivElement>(root, 'wait-top-hint');
-  waitSensorBtnEl = getById<HTMLButtonElement>(root, 'wait-sensor-btn');
-  waitManualBtnEl = getById<HTMLButtonElement>(root, 'wait-manual-btn');
   confirmOverlayEl = getById<HTMLDivElement>(root, 'confirm-overlay');
   cfVerifyEl = getById<HTMLDivElement>(root, 'cf-verify');
   cfCardEl = getById<HTMLDivElement>(root, 'cf-card');
   flyOverlayEl = getById<HTMLDivElement>(root, 'fly-overlay');
   recvOverlayEl = getById<HTMLDivElement>(root, 'recv-overlay');
   recvListEl = getById<HTMLDivElement>(root, 'recv-list');
+  onboardOverlayEl = getById<HTMLDivElement>(root, 'onboard-overlay');
+  onboardGridEl = getById<HTMLDivElement>(root, 'onb-grid');
+  onboardStatusEl = getById<HTMLDivElement>(root, 'onb-status');
+  onboardErrEl = getById<HTMLDivElement>(root, 'onb-err');
+  onboardStartBtn = getById<HTMLButtonElement>(root, 'onb-start-btn');
   phoneToastEl = getById<HTMLDivElement>(root, 'phone-toast');
 
   sWaitWg = getById<SVGGElement>(svgEl, 'wg');
@@ -2536,9 +2925,16 @@ function mountUi(): void {
     }
     if (gesture === 'down') {
       if (!cancel && dnDy > 70) {
-        const d0 = dnSp.x;
-        dnSp.on = false;
-        switchModeWithWave(currentModeIndex === 0 ? 1 : 0, d0);
+        const si = selIdx();
+        const entry = modes[currentModeIndex]!.items[si];
+        playClickTick(950);
+        if (entry?.kind === 'plus') {
+          dnSp.go(1);
+          setMenu(true);
+        } else {
+          dnSp.set(1);
+          openEdit({ modeIndex: currentModeIndex, itemIndex: si });
+        }
       } else {
         dnSp.go(1);
       }
@@ -2605,7 +3001,7 @@ function mountUi(): void {
   dialStageEl.addEventListener('pointerup', (e) => handleDialUp(e, false));
   dialStageEl.addEventListener('pointercancel', (e) => handleDialUp(e, true));
 
-  /* ---------- Bottom Dome Zone (Tap = Receive / Up = History Sheet / Side = Mode Wave) ---------- */
+  /* ---------- Bottom Dome Zone (Tap / Up = History Sheet / Side = Mode Wave) ---------- */
   let zoneDrag = false;
   let zoneStartX = 0;
   let zoneStartY = 0;
@@ -2683,16 +3079,10 @@ function mountUi(): void {
       }
       return;
     }
-    // Tap on the dome: enter Receive mode (`waitRecv`)
+    // 半円タップで履歴画面（ドーム拡大シート）を開く
     if (Math.abs(zoneDeltaX) < 12 && Math.abs(zoneDeltaY) < 12 && isHomeInteractive()) {
-      activeTransfer = {
-        title: '受信のみ',
-        items: [],
-        isReceiveOnly: true,
-      };
-      matchedSession = null;
-      transitionToStep('waitRecv');
-      void boundHandlers?.onSelectRole('receiver');
+      playClickTick(950);
+      setMenu(true);
     }
   });
 
@@ -2777,12 +3167,15 @@ function mountUi(): void {
     });
   });
 
+  /* ---------- Onboarding Overlay Actions ---------- */
+  onboardStartBtn.addEventListener('click', () => {
+    completeOnboarding();
+  });
+
   /* ---------- Edit Screen Actions ---------- */
   edTypeSelect.addEventListener('change', () => {
     updateCardInputPlaceholders();
-    updateCardUrlColor();
   });
-  edUrlInput.addEventListener('input', updateCardUrlColor);
 
   getById<HTMLButtonElement>(root, 'ed-card-back').addEventListener('click', () => {
     transitionToStep('home');
@@ -2874,26 +3267,10 @@ function mountUi(): void {
     edUrlInput.value = '';
     edCardDelBtn.style.display = 'none';
     updateCardInputPlaceholders();
-    setEditHue(215);
+    setEditHue(hueForOrderIndex(currentItems.length));
   });
 
   /* ---------- Wait / Fly / Recv Overlay Button Actions ---------- */
-  waitSensorBtnEl.addEventListener('click', (e) => {
-    e.stopPropagation();
-    void boundHandlers?.onRequestSensorPermission().then((ok) => {
-      sensorGranted = ok;
-      if (ok) {
-        showPhoneToast('加速度センサーが有効になりました！', 2400);
-        updateWaitOverlay();
-      }
-    });
-  });
-
-  waitManualBtnEl.addEventListener('click', (e) => {
-    e.stopPropagation();
-    startManualSearch();
-  });
-
   getById<HTMLButtonElement>(root, 'wait-cancel-btn').addEventListener('click', (e) => {
     e.stopPropagation();
     boundHandlers?.onCancel();
@@ -3041,16 +3418,16 @@ function mountUi(): void {
     if (step === 'confirm') {
       if (inRect(p, 32, 360, 140, 50)) {
         playClickTick(1300);
-        const isRecvOnly =
-          (activeTransfer?.isReceiveOnly ?? false) || matchedSession?.role === 'receiver';
+        const fromDomeReceive = activeTransfer?.origin === 'dome';
         setTimeout(() => {
           if (curStep !== 'confirm') {
             return;
           }
-          if (isRecvOnly) {
+          if (fromDomeReceive) {
             transitionToStep('waitRecv');
             void boundHandlers?.onConfirmSend?.();
           } else {
+            // 通常カード・＋カード（空送信）ともに「i」を上へはじく発射画面（fly）へ進む
             transitionToStep('fly');
           }
         }, 200);
@@ -3071,6 +3448,11 @@ function mountUi(): void {
     }
 
     if (step === 'waitRecv') {
+      if (pendingRecvReveal) {
+        pendingRecvReveal = false;
+        transitionToStep('recv');
+        return;
+      }
       if (
         !matchedSession &&
         (Math.hypot(p.x - 180, p.y - 380) < 130 || Math.hypot(p.x - 180, p.y - FLOOR) < 130)
@@ -3110,6 +3492,8 @@ function mountUi(): void {
   });
 
   mounted = true;
+  currentModeIndex = 1;
+  syncPageDots();
   fitStage();
   window.addEventListener('resize', fitStage);
   if (typeof ResizeObserver !== 'undefined') {
@@ -3120,6 +3504,9 @@ function mountUi(): void {
   rebuildModesData(false);
   renderHistoryMenu();
   resetHome(false);
+  if (!isOnboarded()) {
+    openOnboarding();
+  }
 }
 
 /* ==========================================================================
@@ -3177,6 +3564,11 @@ export function showWaitingReceive(): void {
   if (!mounted) {
     return;
   }
+  // ＋カード上引き（空送信）から来た場合は link/waitSend のまま維持する
+  if (activeTransfer?.origin === 'pull' && (curStep === 'link' || curStep === 'waitSend')) {
+    updateWaitOverlay();
+    return;
+  }
   if (curStep !== 'waitRecv') {
     transitionToStep('waitRecv');
   } else {
@@ -3197,6 +3589,9 @@ export function showMatchConfirm(session: Session): void {
 export function showEditor(items: ContactItem[], templates: Template[]): void {
   currentItems = items.map((i) => ({ ...i }));
   currentTemplates = templates.map((t) => ({ ...t, itemIds: [...t.itemIds] }));
+  if (isBulkSavingOnboarding) {
+    return;
+  }
   mountUi();
   if (!mounted) {
     return;
@@ -3232,10 +3627,29 @@ export function showReceivedLinks(links: SafeLink[]): void {
   if (!mounted) {
     return;
   }
-  if (links[0]) {
-    setHue(domHue(links[0].value, HH >= 0 ? HH : 215));
+  if (deferredHueTimer !== null) {
+    clearTimeout(deferredHueTimer);
+    deferredHueTimer = null;
   }
-  transitionToStep('recv');
+  // 相手から届いたカードの色を液体(#lg)と落下「！」(#gg)へ反映する
+  phoneEl.removeAttribute('data-empty');
+  const firstHue = hueForOrderIndex(0);
+  const secondHue = links.length > 1 ? hueForOrderIndex(1) : firstHue;
+  setHue(firstHue);
+  phoneEl.style.setProperty('--sel-a', `hsl(${firstHue} 72% var(--ringL))`);
+  phoneEl.style.setProperty(
+    '--sel-b',
+    links.length > 1 ? `hsl(${secondHue} 72% var(--ringL))` : `hsl(${firstHue} 72% var(--ringL))`,
+  );
+
+  if (prefersReducedMotion()) {
+    pendingRecvReveal = false;
+    transitionToStep('recv');
+    return;
+  }
+  // 送られたカード色の「！」が上から落ちてバウンド着地 → 液体がせり上がり「！」が空になる演出を連続再生
+  pendingRecvReveal = true;
+  transitionToStep('waitRecv');
 }
 
 export function confirmOpenLink(link: SafeLink): boolean {
@@ -3260,6 +3674,10 @@ export function showHistory(records: ReceivedRecord[]): void {
 }
 
 export function showError(error: ErrorCode): void {
+  if (isBulkSavingOnboarding) {
+    onboardingSaveError = error;
+    return;
+  }
   mountUi();
   if (!mounted) {
     return;

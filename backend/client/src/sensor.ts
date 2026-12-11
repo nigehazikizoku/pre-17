@@ -26,6 +26,13 @@ import type { SensorModule } from './contracts';
 // - `TAP_COOLDOWN_MS`: 1回のコツンで二重送信しないための待ち時間（ミリ秒）
 // ============================================================================
 
+/**
+ * 物理的な加速度センサー（コツン）による自動発火を有効にするフラグ。
+ * 現在は「！」同時タップのみでマッチングするため false にしている。
+ * 物理コツン検知を復活させたい場合は true に戻すだけでそのまま動作する。
+ */
+const ENABLE_MOTION_BUMP_DETECTION = false;
+
 /** 線形加速度（重力除去済み）の接触検知閾値（m/s²） */
 const LINEAR_ACCEL_THRESHOLD = 11;
 /** 重力込み加速度の差分（ハイパス）接触検知閾値（m/s²） */
@@ -110,7 +117,7 @@ export function startTapDetection(onTap: (event: TapEvent) => void): void {
   prevGravityVec = null;
   refreshGeoNonBlocking();
 
-  if (typeof window === 'undefined') {
+  if (typeof window === 'undefined' || !ENABLE_MOTION_BUMP_DETECTION) {
     return;
   }
 

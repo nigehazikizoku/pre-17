@@ -14,9 +14,9 @@
 import type { ContactItem, ReceivedRecord, Result, SafeLink, Template } from '../../shared/types';
 import type { StoreModule } from './contracts';
 
-const ITEMS_KEY = 'bump_share:items:v1';
-const HISTORY_KEY = 'bump_share:history:v1';
-const TEMPLATES_KEY = 'bump_share:templates:v1';
+const ITEMS_KEY = 'beta_test:items:v1';
+const HISTORY_KEY = 'beta_test:history:v1';
+const TEMPLATES_KEY = 'beta_test:templates:v1';
 const MAX_HISTORY_RECORDS = 50;
 
 const INITIAL_SAMPLE_ITEMS: ContactItem[] = [

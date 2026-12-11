@@ -84,7 +84,7 @@ function render(): void {
   const title = document.createElement('h1');
   title.style.margin = '0 0 8px 0';
   title.style.fontSize = '20px';
-  title.textContent = 'Bump Share — Backend Stub UI';
+  title.textContent = 'β-test — Backend Stub UI';
   const screenBadge = document.createElement('div');
   screenBadge.textContent = `現在の画面状態: ${currentScreen}`;
   header.append(title, screenBadge);
